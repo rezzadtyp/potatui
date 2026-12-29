@@ -35,7 +35,7 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
             let tone = if row.dir { accent } else if mark.tone.len() == 0 { muted } else { a.theme.ink(mark.tone).rgb }
             let at = r.x + 1 + row.depth * 2
             let e = text(mut g, at, y + k, less(r.x + r.w, at), if mark.glyph.len() == 0 { "" } else { "${mark.glyph} " }, ink(tone, bg))
-            let _ = text(mut g, e, y + k, less(r.x + r.w, e), row.name, ink(if row.dir || open_here { fg } else { mix(fg, panel, 80) }, bg))
+            let _ = text(mut g, e, y + k, less(r.x + r.w, e), row.name, ink(a.git_color(row.path, if row.dir || open_here { fg } else { mix(fg, panel, 80) }), bg))
             a.zone(r.x, y + k, r.w, 1, .Row(i))
         } }
         .Search => {

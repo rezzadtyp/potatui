@@ -2,7 +2,7 @@
 namespace potatui
 
 @derive(Copy, Eq)
-enum Kind { Shell, Build, Lsp, Search, Download, Readme, Github, Guest }
+enum Kind { Shell, Build, Lsp, Search, Download, Readme, Github, Guest, Git }
 
 /// A child on a pseudo-terminal. A terminal gives every child a descriptor the loop can wait on.
 struct Proc {

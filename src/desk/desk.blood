@@ -18,6 +18,9 @@ struct Desk {
     said: Vec<u8> = []
     placed: bool = false
     path: str = ""
+    /// What Git has said, and whether to ask again when it is done.
+    git_said: Vec<u8> = []
+    git_again: bool = false
 }
 
 fn Desk.start(mut d: Desk, mut a: App, kind: Kind, id: str, argv: Vec<str>, cwd: str, rows: u64, cols: u64, env: Vec<(str, str)> = []) -> bool needs { pty.PtySys, std.os.EpollSys } {
@@ -71,6 +74,7 @@ fn Desk.pump(mut d: Desk, mut a: App, now: u64) -> bool needs { pty.PtySys, std.
             }
             .Build => add_output(mut a.output, bytes)
             .Guest => if d.said.len() < 1_000_000 { d.said.push_bytes(bytes) }
+            .Git => d.git_said.push_bytes(bytes)
             .Lsp => { d.lsp.feed(mut a, bytes, now); d.procs[i].out.push_bytes(d.lsp.out); d.lsp.out = [] }
             _ => ()
         }
@@ -99,6 +103,11 @@ priv fn Desk.ended(mut d: Desk, mut a: App, kind: Kind, id: str, ok: bool) needs
         .Build => { add_output(mut a.output, if ok { "\nBuild finished.\n" } else { "\nBuild failed.\n" }); a.say(if ok { "Build finished" } else { "Build failed" }) }
         .Lsp => if !a.lsp_paused { a.lsp_status = if d.lsp.ready { "Stopped" } else { "None" }; d.lsp = Lsp {} }
         .Guest => d.guest_done(mut a, id, ok)
+        .Git => {
+            let said = std.mem.take(mut d.git_said)
+            if ok { a.git_report(std.text.from_utf8_lossy(said)) } else { a.git = GitState {} }
+            if d.git_again { d.git_again = false; a.ask_git() }
+        }
         .Search => {
             if !ok { a.say("Cannot reach the extension marketplace"); return }
             try { a.ext.results = parse_registry(std.sys.Fs.read_text(file)?)? } catch { BadExtension { why } => a.say(why), std.sys.IoError { .. } => a.say("Cannot read the marketplace's answer"), _ => a.say("Cannot read the marketplace's answer") }
@@ -215,6 +224,7 @@ fn Desk.work(mut d: Desk, mut a: App, mut h: terminal.Host) needs { pty.PtySys, 
                 else if d.lsp.argv.len() == 0 || a.lsp_paused { a.say(if a.lsp_paused { "The language server is paused" } else { "No language server for this file" }) }
                 else { d.lsp.request(a, j) }
             }
+            .GitStatus => if d.has(.Git) { d.git_again = true } else { let _ = d.start(mut a, .Git, "", ["sh", "-c", GIT_SCRIPT], root, 24, 80) }
             .LspStop => { d.stop(.Lsp); d.stop(.Guest); d.lsp = Lsp {}; d.seeking = "" }
         }
     }

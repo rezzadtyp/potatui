@@ -58,9 +58,10 @@ pub fn App.refresh_tree(mut a: App) needs { std.sys.Fs } {
     if a.side == .Files { a.side_top = std.num.min(a.side_top, less(a.tree.len(), 1)) }
 }
 
-/// The folders whose changes would show: the open ones in the explorer, and those of open files.
+/// The folders whose changes would show: the open ones in the explorer, those of open files, and Git's.
 pub fn App.watch_dirs(a: App) -> Vec<str> {
     let out: Vec<str> = [a.root.clone()]
+    if a.git.dir.len() > 0 { out.push(a.git.dir.clone()) }
     for r in a.tree { if r.open && !out.contains(r.path) { out.push(r.path.clone()) } }
     for b in a.tabs {
         if !b.path.starts_with("/") { continue }

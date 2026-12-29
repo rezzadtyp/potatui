@@ -81,6 +81,7 @@ pub struct App {
     pub shell_at: u64 = 0
     priv shells_made: u64 = 0
     pub branch: str = ""
+    pub git: GitState = GitState {}
     /// What the find bar looks for, where it started, and which match of how many is selected.
     pub find: str = ""
     priv find_from: u64 = 0

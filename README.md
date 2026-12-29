@@ -57,6 +57,7 @@ potatui runs without these, and uses them when they are there:
 | Program | For |
 |---|---|
 | `wl-clipboard` (Wayland) or `xclip` (X11) | Pasting text copied in other programs |
+| `git` | Colours for files that are not committed |
 | A [language server](#language-servers) | Completions, errors and Go to Definition |
 | `npm` | Extensions that install their language server with it |
 | A [Nerd Font](https://www.nerdfonts.com) | The Nerd Font icon set |
@@ -79,6 +80,19 @@ potatui main.rs      # open one file
 ### Look at images
 
 Open an image like any other file. potatui shows PNG, JPEG, GIF (the first frame), WebP, BMP, TIFF, TGA, QOI and PPM, scaled down to fit the pane. In kitty and Ghostty you see the real picture. Other terminals, and tmux, get a coarse version made of coloured blocks.
+
+### See what is not committed
+
+In a Git repository, names in the sidebar and on tabs are coloured until you commit:
+
+| Colour in the default theme | Meaning |
+|---|---|
+| Green | New file |
+| Yellow | Changed since the last commit |
+| Red | Merge conflict |
+| Grey | Ignored by Git |
+
+A folder takes the colour of the changes inside it. The colours are the theme's `ok`, `warning` and `error`, which you can change under `[colors]`. This needs `git` on your computer.
 
 ### Copy from the terminal
 

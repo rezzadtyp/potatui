@@ -250,7 +250,7 @@ pub fn App.pick_row(mut a: App, i: u64) needs { std.sys.Fs } {
     }
     if a.side != .Files || i >= a.tree.len() { return }
     a.tree_at = i
-    if a.tree[i].dir { a.toggle_dir(i) } else { let path = a.tree[i].path.clone(); let _ = a.open(path) }
+    if a.tree[i].dir { a.toggle_dir(i); a.ask_git() } else { let path = a.tree[i].path.clone(); let _ = a.open(path) }
 }
 
 priv fn App.pick_problem(mut a: App, y: u64) needs { std.sys.Fs } {

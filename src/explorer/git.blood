@@ -1,0 +1,92 @@
+/// What Git says about the files: which are new, changed, in conflict or ignored.
+namespace potatui
+
+@derive(Copy, Eq, Show)
+pub enum GitMark { Ignored, New, Changed, Conflict }
+
+/// The state of the working tree when Git was last asked. Files it does not name are committed.
+pub struct GitState {
+    /// Git's own folder, whose changes tell of commits; empty outside a repository.
+    pub dir: str = ""
+    /// Marked files, and the folders above them.
+    priv marks: Map<str, GitMark> = Map.new<str, GitMark>()
+    /// Folders that Git names instead of what is in them.
+    priv whole: Map<str, GitMark> = Map.new<str, GitMark>()
+}
+
+/// Prints the root's place in the repository, Git's folder and the branch, a line each, then the status.
+/// Without optional locks it writes nothing, so asking is not itself a change to notice.
+const GIT_SCRIPT: str = "exec 2>/dev/null; export GIT_OPTIONAL_LOCKS=0; git rev-parse --show-prefix --absolute-git-dir && { git symbolic-ref --short -q HEAD || git rev-parse --short HEAD; } && git status --porcelain=v1 -z --no-renames --untracked-files=normal --ignored=matching -- ."
+
+/// Asks for the files' state again.
+pub fn App.ask_git(mut a: App) { if !a.jobs.contains(.GitStatus) { a.jobs.push(.GitStatus) } }
+
+priv fn GitMark.rank(m: GitMark) -> u8 { match m { .Ignored => 0, .New => 1, .Changed => 2, .Conflict => 3 } }
+
+/// Gives `path` a mark, unless it has a stronger one.
+priv fn GitState.add(mut g: GitState, path: str, m: GitMark) {
+    if g.marks.lookup(path) is .Some(old) { if old.rank() >= m.rank() { return } }
+    g.marks.insert(path.clone(), m)
+}
+
+/// Takes in what `GIT_SCRIPT` printed.
+pub fn App.git_report(mut a: App, out: str) {
+    let head: Vec<str> = []
+    let at: u64 = 0
+    while head.len() < 3 {
+        let end = out.find_from("\n", at) ?? return
+        head.push(out[at..end].trim_end().clone())
+        at = end + 1
+    }
+    let g = GitState { dir: head[1].clone() }
+    a.branch = head[2].clone()
+    let prefix = head[0].clone()
+    for e in out[at..].clone().split("\0") {
+        if e.len() < 4 { continue }
+        let (x, y) = (e.byte(0), e.byte(1))
+        let m: GitMark = if x == '!' { .Ignored } else if x == '?' { .New }
+            else if x == 'U' || y == 'U' || (x == y && (x == 'A' || x == 'D')) { .Conflict }
+            else if x == 'A' { .New } else { .Changed }
+        let name = e[3..].clone()
+        // The root itself can be inside a folder that Git names.
+        if prefix.starts_with(name) { g.whole.insert(a.root.clone(), m); continue }
+        if !name.starts_with(prefix) { continue }
+        name = name[prefix.len()..].clone()
+        let folder = name.ends_with("/")
+        if folder { name = name[..name.len() - 1].clone() }
+        let path = std.path.join(a.root, name)
+        g.add(path, m)
+        if folder { g.whole.insert(path.clone(), m) }
+        // An ignored file says nothing about the folder it is in.
+        if m == .Ignored { continue }
+        loop {
+            path = path[..path.rfind("/") ?? break].clone()
+            if path.len() <= a.root.len() { break }
+            g.add(path, m)
+        }
+    }
+    a.git = move g
+}
+
+/// The mark of a file or folder; none when it is committed or outside the repository.
+pub fn App.git_mark(a: App, path: str) -> Option<GitMark> {
+    if a.git.marks.lookup(path) is .Some(m) { return .Some(m) }
+    let p = path.clone()
+    while p.len() >= a.root.len() {
+        if a.git.whole.lookup(p) is .Some(m) { return .Some(m) }
+        let up = p.rfind("/") ?? break
+        p = p[..up].clone()
+    }
+    .None
+}
+
+/// The colour for the name of `path`, or `plain` when Git has nothing to say about it.
+fn App.git_color(a: App, path: str, plain: u32) -> u32 {
+    match a.git_mark(path) {
+        .Some(.New) => a.theme.ok
+        .Some(.Changed) => a.theme.warning
+        .Some(.Conflict) => a.theme.error
+        .Some(.Ignored) => mix(a.theme.fg, a.theme.panel, 45)
+        .None => plain
+    }
+}

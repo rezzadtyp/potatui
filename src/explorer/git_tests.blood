@@ -1,0 +1,59 @@
+namespace potatui
+
+/// Whether `s`, where it is drawn first, has this colour.
+priv fn Rig.has_color(mut r: Rig, s: str, rgb: u32) -> bool { let (x, y) = r.find(s); terminal.cell_style(r.grid, x, y).fg == terminal.hex_color(rgb) }
+
+test "git: files that are not committed have their own colour" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.write_text("/p/new.txt", "n")?
+        std.sys.write_text("/p/out.log", "o")?
+        r.app.refresh_tree()
+        r.click_on("▸ src")
+        r.click_on("▸ deep")
+        let plain = mix(r.app.theme.fg, r.app.theme.panel, 80)
+        assert r.has_color("new.txt", plain)
+        r.app.git_report("\r\n/p/.git\r\nwork\r\n M src/main.rs\0?? new.txt\0!! out.log\0UU src/deep/lib.rs\0")
+        let t = r.app.theme.clone()
+        assert r.has_color("main.rs", t.warning)
+        assert r.has_color("new.txt", t.ok)
+        assert r.has_color("lib.rs", t.error)
+        assert r.has_color("README.md", plain)
+        assert !r.has_color("out.log", plain)
+        // A folder has the strongest mark of what is in it.
+        assert r.has_color("deep", t.error) && r.has_color("src", t.error)
+        assert r.app.branch == "work" && r.app.watch_dirs().contains("/p/.git")
+        r.click_on("main.rs")
+        r.app.side_open = false
+        assert r.has_color("main.rs", t.warning)
+        // After a commit nothing is marked.
+        r.app.side_open = true
+        r.app.git_report("\r\n/p/.git\r\nwork\r\n")
+        assert r.app.git_mark("/p/src/main.rs") is .None && r.app.git_mark("/p/src") is .None
+    }
+}
+
+test "git: whole folders, staged files and a root below the repository" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.git_report("app/\n/r/.git\nmain\n?? app/src/\0A  app/a b.txt\0D  app/x\0?? app/x\0!! app/dist/\0 M other/z\0")
+        assert r.app.git_mark("/p/src/deep/lib.rs") == .Some(.New)
+        assert r.app.git_mark("/p/a b.txt") == .Some(.New)
+        assert r.app.git_mark("/p/x") == .Some(.Changed)
+        assert r.app.git_mark("/p/dist/a/b") == .Some(.Ignored)
+        assert r.app.git_mark("/p/README.md") is .None && r.app.git_mark("/p/z") is .None
+        // Git names a folder above the root.
+        r.app.git_report("new/app/\n/r/.git\nmain\n?? new/\0")
+        assert r.app.git_mark("/p/README.md") == .Some(.New)
+        assert r.app.git_mark("/elsewhere/file") is .None
+    }
+}
+
+test "git: asks again after a change on disk, once" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.disk_changed(false, [], r.now)
+        r.app.disk_changed(true, [], r.now)
+        assert r.app.jobs == [Job.GitStatus]
+    }
+}

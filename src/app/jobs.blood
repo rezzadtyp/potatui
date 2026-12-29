@@ -22,6 +22,8 @@ pub enum Job {
     LspOpen(str)
     LspRequest { method: str, path: str, line: u64, col: u64, extra: str }
     LspStop
+    /// Ask Git which files are not committed.
+    GitStatus
 }
 
 /// The operating system's clipboard. The app keeps its own copy too, so it works without one.

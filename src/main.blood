@@ -44,6 +44,7 @@ priv fn edit(root: str, file: Option<str>) needs {
     }
     for p in [d.ext_dir.clone(), d.cache.clone()] { let _ = try std.sys.Fs.make_dir_all(p) }
     a.branch = branch_of(root)
+    a.ask_git()
     let ext_dir = d.ext_dir.clone()
     a.reload_extensions(ext_dir)
     a.settings_path = std.path.join(config, "settings.toml")
@@ -62,9 +63,10 @@ priv fn edit(root: str, file: Option<str>) needs {
     if watch.fd >= 0 { let _ = try std.os.EpollSys.epoll_ctl(d.ep, std.os.EPOLL_CTL_ADD, watch.fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0)) }
     let idle = false
     while !a.quit {
+        // Before the work, because a change on disk asks for some.
+        if watch.tick(mut a, now_ms()) { dirty = true }
         d.work(mut a, mut h)
         d.lsp.sync(a)
-        if watch.tick(mut a, now_ms()) { dirty = true }
         // Only an event can change which folders are shown.
         if dirty { watch.follow(a.watch_dirs()) }
         if d.painter.tick(mut a, now_ms()) { dirty = true }
@@ -125,6 +127,8 @@ priv fn edit(root: str, file: Option<str>) needs {
             loop {
                 let e = u.read_event(buf.view_of()[..n.to_u64()])
                 if e is .None { break }
+                // Work done in another window may have changed files in folders that are not watched.
+                if e is .Focus { gained } { if gained { a.ask_git() } }
                 if to_input(e, u) is .Some(i) { a.handle(i, now_ms()); dirty = true }
             }
         }
