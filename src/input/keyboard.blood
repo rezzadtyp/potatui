@@ -19,7 +19,10 @@ fn App.key(mut a: App, code: u32, mods: u8, key: u32, now: u64) needs { std.sys.
     if a.in_shell() {
         if a.scroll_shell_key(chord) { return }
         let many = a.shells.len() > 1
-        let out = match a.keymap.find(chord) ?? "" {
+        let bound = a.keymap.find(chord) ?? ""
+        // With nothing selected this key is the program's, which Ctrl+C interrupts.
+        if bound == "editor::Copy" && a.shell_selected() { a.copy_shell(); return }
+        let out = match bound {
             "command_palette::Toggle" | "terminal_panel::ToggleFocus" | "workspace::ToggleBottomDock" | "zed::OpenKeymap"
             | "pane::DeploySearch" | "workspace::ActivatePaneLeft" | "workspace::ActivatePaneRight"
             | "workspace::ActivatePaneUp" | "workspace::ActivatePaneDown" | "terminal_panel::ToggleSide"
@@ -29,6 +32,7 @@ fn App.key(mut a: App, code: u32, mods: u8, key: u32, now: u64) needs { std.sys.
             _ => chord.starts_with("ctrl-shift-")
         }
         if !out {
+            a.unselect_shell()
             a.jobs.push(.TerminalKey { code, mods, key })
             return
         }

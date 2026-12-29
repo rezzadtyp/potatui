@@ -206,8 +206,6 @@ priv fn App.delete_path(mut a: App, path: str) needs { std.sys.Fs } {
     a.say(if !ok { "Cannot delete all of ${a.relative(path)}" } else if kept > 0 { "Deleted ${a.relative(path)}. Its unsaved tab is still open." } else { "Deleted ${a.relative(path)}" })
 }
 
-// ---- mouse ----
-
 /// Where a row that is dragged would go if it were let go here.
 pub fn App.drop_folder(a: App, hit: Hit) -> Option<str> {
     if a.side != .Files || a.tree_at >= a.tree.len() { return .None }

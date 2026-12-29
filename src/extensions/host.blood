@@ -183,8 +183,6 @@ priv fn ExtHost.go(mut h: ExtHost, first: Exit) -> Turn needs { std.sys.Fs } {
     }
 }
 
-// ---- answers to slow work ----
-
 /// Goes on after a `Want` that has only success or failure.
 pub fn ExtHost.finish(mut h: ExtHost, error: Option<str>) -> Turn needs { std.sys.Fs } {
     h.unit_result(error)
@@ -231,8 +229,6 @@ priv fn ExtHost.resume(mut h: ExtHost) -> Turn needs { std.sys.Fs } {
     let e = h.vm.run()
     h.go(e)
 }
-
-// ---- values in the guest's memory ----
 
 /// Memory from the guest's own allocator.
 priv fn ExtHost.alloc(mut h: ExtHost, n: u64, align: u64) -> u64 {
@@ -285,8 +281,6 @@ pub fn inside_work(work: str, path: str) -> Option<str> {
     let p = std.path.normalize(std.path.join(work, path))
     if p == work || p.starts_with("$work/") { .Some(p) } else { .None }
 }
-
-// ---- the API ----
 
 /// Answers an import. Returns the work to do first when it is slow.
 priv fn ExtHost.serve(mut h: ExtHost, k: u32) -> Option<Want> needs { std.sys.Fs } {
@@ -395,8 +389,6 @@ priv fn ExtHost.refuse(mut h: ExtHost, capability: str) {
     h.refused = capability.clone()
     h.unit_result(.Some("the capability $capability is turned off for this extension"))
 }
-
-// ---- WASI, over the work folder only ----
 
 priv fn ExtHost.file(h: ExtHost, fd: u64) -> Option<OpenFile> {
     if fd == 3 || fd == 4 { return .Some(OpenFile { path: h.work.clone(), dir: true }) }

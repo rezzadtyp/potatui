@@ -9,7 +9,7 @@ A mouse-first code editor for the terminal. Click, drag, scroll and right-click 
 - **Light:** about 8 MB of memory with a small file open and 30 MB with a 20 MB file, plus your terminal's own.
 - **Made for the mouse:** tabs, split panes, scrollbars and dividers you can drag, and a right-click menu on everything.
 - **Works with Zed extensions:** install themes, languages and snippets from Zed's marketplace.
-- **Batteries included:** file explorer, search in all files, terminals, language servers and a command palette.
+- **Batteries included:** file explorer, search in all files, image viewer, terminals, language servers and a command palette.
 
 [Install](#install) · [First steps](#first-steps) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Themes](#themes-and-extensions) · [Build from source](#build-from-source) · [Troubleshooting](#troubleshooting)
 
@@ -75,6 +75,14 @@ potatui main.rs      # open one file
 - **Quit:** press `Ctrl+Q`.
 
 ![The right-click menu in the editor](docs/right-click.png)
+
+### Look at images
+
+Open an image like any other file. potatui shows PNG, JPEG, GIF (the first frame), WebP, BMP, TIFF, TGA, QOI and PPM, scaled down to fit the pane. In kitty and Ghostty you see the real picture. Other terminals, and tmux, get a coarse version made of coloured blocks.
+
+### Copy from the terminal
+
+Drag over text in the terminal panel to select it, double-click for a word or path, or triple-click for a line. Then press `Ctrl+C`, or right-click and choose **Copy**. When nothing is selected, `Ctrl+C` interrupts the program as usual.
 
 ### Work with files
 
@@ -324,7 +332,7 @@ Then create a GitHub release and upload both files from `dist/`. `install.sh` al
 - **Pasting from other programs doesn't work:** install `wl-clipboard` on Wayland or `xclip` on X11.
 - **The background isn't transparent:** turn on transparency in your terminal first, then right-click the status bar and choose **Transparent Background**.
 - **No completions or errors:** check that the [language server](#language-servers) is installed. The status bar shows its state after `LSP:`.
-- **Selecting text in the terminal panel:** hold `Shift` while you drag. This works in kitty and many other terminals.
+- **Images look blocky:** your terminal can't show real pictures inside potatui. Use kitty or Ghostty, outside tmux.
 
 Found a bug? [Open an issue](https://github.com/rezzadtyp/potatui/issues) with your terminal's name and what you did.
 

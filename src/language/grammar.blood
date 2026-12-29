@@ -121,8 +121,6 @@ pub fn Grammar.kind(g: Grammar, name: str, named: bool) -> Option<u16> {
 
 pub fn Grammar.kb(g: Grammar) -> u64 { (g.vm.mem.len() + g.vm.code.len() + g.vm.ops.len() * 16) / 1024 }
 
-// ---- the lexer's side ----
-
 struct Lx { text: Vec<u8>, at: u64 = 0, start: u64 = 0, end: u64 = 0, marked: bool = false }
 
 /// The character at `at` and its length in bytes.
@@ -239,8 +237,6 @@ priv fn Grammar.alloc(mut g: Grammar, n: u64) -> u64 {
     at
 }
 
-// ---- tables ----
-
 priv fn Grammar.lookup(g: Grammar, state: u32, sym: u16) -> u16 {
     let s = state.to_u64()
     if s < g.large { return g.vm.u16_at(g.parse_table + (s * g.symbols + sym.to_u64()) * 2) }
@@ -278,8 +274,6 @@ priv fn Grammar.actions_for(g: Grammar, state: u32, sym: u16) -> Vec<Act> {
 priv fn Grammar.can(g: Grammar, state: u32, sym: u16) -> bool {
     sym != ERROR && g.vm.u8_at(g.actions + g.lookup(state, sym).to_u64() * 8) != 0
 }
-
-// ---- parsing ----
 
 /// A finished piece of the tree. Hidden pieces are still in here; `Tree` leaves them out.
 @derive(Copy)
@@ -595,8 +589,6 @@ priv fn Parser.first_difference(p: Parser, a: Reading, b: Reading) -> i32 {
     out
 }
 
-// ---- tokens ----
-
 priv fn Parser.lex(mut p: Parser, mut g: Grammar, state: u32, r: Reading) -> Token fails { BadModule } {
     let size = if g.abi >= 15 { 6u64 } else { 4 }
     let mode = g.vm.u16_at(g.lex_modes + state.to_u64() * size)
@@ -643,8 +635,6 @@ priv fn Parser.lex(mut p: Parser, mut g: Grammar, state: u32, r: Reading) -> Tok
     let (_, n) = char_at(p.lx.text, at)
     Token { sym: if n == 0 { 0 } else { ERROR }, start: at, end: at + n, saved: r.saved.clone(), keyword: false, none: false }
 }
-
-// ---- the tree ----
 
 /// A visible node. Nodes are in reading order; the ones inside node `i` are `i + 1 .. after`.
 @derive(Copy)

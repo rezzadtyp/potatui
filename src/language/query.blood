@@ -203,8 +203,6 @@ priv fn Query.predicate(mut q: Query, mut s: Scm) {
     s.tests.push(t)
 }
 
-// ---- matching ----
-
 /// Every capture in nodes `from..to`, in tree order; for one node, in the query's order.
 pub fn Query.run(q: Query, t: Tree, from: u64, to: u64) -> Vec<Caught> {
     let out: Vec<Caught> = []
@@ -312,8 +310,6 @@ priv fn Test.holds(x: Test, t: Tree, m: Vec<Caught>) -> bool {
     }
     checked == 0 || passed == checked || (any && passed > 0)
 }
-
-// ---- colours ----
 
 /// A coloured run of the text. Runs are in order and never overlap.
 @derive(Copy, Eq, Show)

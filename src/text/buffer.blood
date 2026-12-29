@@ -39,6 +39,8 @@ pub struct Buffer {
     /// Goes up on each change to the text, so caches know when they are stale.
     pub version: u64 = 1
     pub paint: Highlighter = Highlighter {}
+    /// Set for an image file, which has no text and cannot be edited.
+    pub picture: Option<Picture> = .None
 }
 
 pub fn Buffer.new(path: str, bytes: [u8]) -> Buffer { Buffer.load(path, bytes.to_vec()) }
@@ -52,6 +54,14 @@ pub fn Buffer.load(path: str, move bytes: Vec<u8>) -> Buffer {
     Buffer { rope: move rope, path: path.clone(), crlf, revs: move revs }
 }
 
+/// Scales the picture and returns which of its sizes that is.
+pub fn Buffer.fit_picture(mut b: Buffer, w: u64, h: u64) -> Option<u64> {
+    let .Some(p) = b.picture.take() else { return .None }
+    let at = p.fit(w, h)
+    b.picture = .Some(move p)
+    at
+}
+
 pub fn Buffer.name(b: Buffer) -> str {
     if b.path.len() == 0 { return "untitled" }
     let at = b.path.rfind("/") ?? return b.path.clone()
@@ -61,8 +71,6 @@ pub fn Buffer.name(b: Buffer) -> str {
 pub fn Buffer.is_dirty(b: Buffer) -> bool { b.rev != b.saved }
 pub fn Buffer.mark_saved(mut b: Buffer) { b.saved = b.rev; b.revs[b.rev].typing = false }
 pub fn Buffer.text(b: Buffer) -> str { b.rope.text(0, b.rope.len()) }
-
-// ---- columns ----
 
 /// The terminal column of byte `at` in `line`, counting wide clusters and tab stops.
 pub fn col_of_byte(line: str, at: u64, tab: u64 = TAB_WIDTH) -> u64 {
@@ -96,8 +104,6 @@ pub fn cluster_step(line: str, i: u64, col: u64, tab: u64 = TAB_WIDTH) -> (u64, 
     let c = std.text.cluster_at(line, i)
     (c.end, std.num.max(c.width, 1))
 }
-
-// ---- cursor and selection ----
 
 pub fn Buffer.line(b: Buffer) -> u64 { b.rope.line_of(b.cursor) }
 
@@ -225,8 +231,6 @@ priv fn Buffer.go_line(mut b: Buffer, line: u64, to_start: bool, extend: bool) {
     b.goal = .Some(goal)
 }
 
-// ---- edits ----
-
 priv fn Buffer.patch(mut b: Buffer, at: u64, remove: u64, add: [u8]) {
     let line = b.rope.line_of(at)
     b.paint.forget_from(line)
@@ -239,6 +243,7 @@ priv fn Buffer.patch(mut b: Buffer, at: u64, remove: u64, add: [u8]) {
 /// Replaces `from..to` with `add` as one undo step and puts the cursor after it. `typing` steps
 /// join the one before when they continue it in time and place.
 pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, add: [u8], now_ms: u64, typing: bool) {
+    if b.picture is .Some(_) { return }
     let hi = std.num.min(to, b.rope.len())
     let lo = std.num.min(from, hi)
     if lo == hi && add.len() == 0 { return }
@@ -369,6 +374,7 @@ pub fn Buffer.delete_forward(mut b: Buffer, now_ms: u64) {
 
 /// Adds or removes `prefix` at the start of each selected line, as one undo step.
 pub fn Buffer.toggle_prefix(mut b: Buffer, prefix: str, now_ms: u64) {
+    if b.picture is .Some(_) { return }
     let (from, to) = b.selection() ?? (b.cursor, b.cursor)
     let first = b.rope.line_of(from)
     let last = b.rope.line_of(if to > from { to - 1 } else { to })

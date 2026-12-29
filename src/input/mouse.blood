@@ -66,7 +66,6 @@ pub fn App.press(mut a: App, hit: Hit, button: u8, x: u64, y: u64, mods: u8, now
     a.hover = .None
     if a.menu is .Some(_) {
         if hit is .MenuRow(i) { a.choose_menu(i, now); return }
-        // The menu's own border.
         if hit == .Palette { return }
         a.menu = .None
         if button == 0 { return }
@@ -114,6 +113,7 @@ pub fn App.press(mut a: App, hit: Hit, button: u8, x: u64, y: u64, mods: u8, now
             a.tabs[t].move_to(at, false)
             a.select_line(t)
         }
+        .Picture(p) => { a.pane = p; a.focus = .Editor }
         .Track(p) => { a.pane = p; a.drag = .Thumb(p); a.thumb_to(p, y) }
         .SideEdge => a.drag = .SideEdge
         .DrawerEdge => a.drag = .DrawerEdge
@@ -125,7 +125,7 @@ pub fn App.press(mut a: App, hit: Hit, button: u8, x: u64, y: u64, mods: u8, now
         .ShellClose(i) => a.close_shell(i)
         .NewShell => a.run("workspace::NewTerminal", now)
         .ShellTrack => { a.focus = .Drawer; a.drag = .ShellThumb; a.shell_thumb_to(y) }
-        .Drawer => { a.focus = .Drawer; a.pick_problem(y) }
+        .Drawer => { a.focus = .Drawer; if a.drawer_tab == .Terminal { a.press_shell(x, y, now) } else { a.pick_problem(y) } }
         .LspToggle => a.run("lsp::Toggle", now)
         .ExtToggle => a.run("extensions::SuspendHost", now)
         .Install(i) => { let id = a.ext.results[i].id.clone(); a.install(id) }
@@ -135,15 +135,20 @@ pub fn App.press(mut a: App, hit: Hit, button: u8, x: u64, y: u64, mods: u8, now
     }
 }
 
+/// Counts presses on one cell: 2 is a double click, 3 a triple one.
+fn App.count_click(mut a: App, x: u64, y: u64, now: u64) {
+    a.clicks = if a.click_x == x && a.click_y == y && now < a.click_ms + DOUBLE_CLICK_MS { a.clicks % 3 + 1 } else { 1 }
+    a.click_x = x
+    a.click_y = y
+    a.click_ms = now
+}
+
 priv fn App.press_text(mut a: App, p: u64, x: u64, y: u64, mods: u8, now: u64) {
     a.pane = p
     a.focus = .Editor
     let t = a.shown[p]
     let at = a.byte_at(p, x, y)
-    a.clicks = if a.click_x == x && a.click_y == y && now < a.click_ms + DOUBLE_CLICK_MS { a.clicks % 3 + 1 } else { 1 }
-    a.click_x = x
-    a.click_y = y
-    a.click_ms = now
+    a.count_click(x, y, now)
     if (mods & terminal.MOD_CTRL) != 0 {
         a.tabs[t].move_to(at, false)
         a.ask_lsp("textDocument/definition", "")
@@ -174,6 +179,7 @@ priv fn App.drag_to(mut a: App, hit: Hit, x: u64, y: u64) {
         .Thumb(p) => a.thumb_to(p, y)
         .SideEdge => a.side_w = std.num.clamp(x, 12, std.num.max(less(a.cols, 30), 12))
         .ShellThumb => a.shell_thumb_to(y)
+        .ShellSelect(_, _) | .ShellWords(_, _, _) => a.drag_shell(x, y)
         .DrawerEdge => if a.layout().drawer_edge.w > 0 {
             let left = a.layout().panes[0].x
             a.drawer_pct = std.num.clamp(less(a.cols, x + 1) * 100 / std.num.max(less(a.cols, left), 1), 10, 90)

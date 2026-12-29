@@ -75,7 +75,6 @@ fn Desk.pump(mut d: Desk, mut a: App, now: u64) -> bool needs { pty.PtySys, std.
             _ => ()
         }
     }
-    // Children that ended.
     let ended: Vec<(Kind, str, bool)> = []
     let keep = std.Vec.new_linear<Proc>()
     loop {

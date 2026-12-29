@@ -9,8 +9,21 @@ pub fn App.open(mut a: App, path: str) -> bool needs { std.sys.Fs } {
     let bytes = try { std.sys.Fs.read(path)? } catch {
         std.sys.IoError { .. } => { a.say("Cannot open $path"); return false }
     }
+    let why = "is a binary file"
+    if is_picture_name(path) {
+        match a.read_picture(bytes) {
+            .Ok(p) => {
+                let b = Buffer.new(path, "")
+                b.picture = .Some(move p)
+                a.tabs.push(move b)
+                a.shown[a.pane] = a.tabs.len() - 1
+                return true
+            }
+            .Err(e) => why = e
+        }
+    }
     if has_zero(bytes.view_of()[..std.num.min(bytes.len(), 8000)]) {
-        a.say("${file_name(path)} is a binary file")
+        a.say("${file_name(path)} $why")
         return false
     }
     a.tabs.push(Buffer.load(path, move bytes))
@@ -21,6 +34,7 @@ pub fn App.open(mut a: App, path: str) -> bool needs { std.sys.Fs } {
 
 pub fn App.save(mut a: App, now: u64) needs { std.sys.Fs } {
     let .Some(t) = a.current() else { return }
+    if a.tabs[t].picture is .Some(_) { a.say("Pictures cannot be edited, so there is nothing to save"); return }
     if a.tabs[t].path.len() == 0 { a.ask_new(.SaveAs); return }
     let path = a.tabs[t].path.clone()
     a.tabs[t].tidy(a.settings.trim_on_save, a.settings.newline_on_save, now)
@@ -70,6 +84,11 @@ pub fn App.disk_changed(mut a: App, tree: bool, paths: Vec<str>, now: u64) needs
 /// Reads a tab's file again. Unsaved changes are kept, and the user is told.
 priv fn App.reload(mut a: App, t: u64, now: u64) needs { std.sys.Fs } {
     let disk = std.sys.Fs.read(a.tabs[t].path) ?? return
+    if a.tabs[t].picture is .Some(_) {
+        // A file that is still being written keeps the old picture.
+        if a.read_picture(disk) is .Ok(p) { a.tabs[t].picture = .Some(p) }
+        return
+    }
     let old = a.tabs[t].rope.bytes(0, a.tabs[t].rope.len())
     if disk == old || has_zero(disk.view_of()[..std.num.min(disk.len(), 8000)]) { return }
     if a.tabs[t].is_dirty() { a.say("${a.tabs[t].name()} changed on disk. Saving replaces that version."); return }
@@ -112,6 +131,7 @@ pub fn App.reveal_cursor(mut a: App) {
 
 pub fn App.copy_text(mut a: App, cut: bool, now: u64) needs { Clipboard } {
     let .Some(t) = a.current() else { return }
+    if a.tabs[t].picture is .Some(_) { return }
     let whole = a.tabs[t].selection() is .None
     if whole {
         let line = a.tabs[t].line()

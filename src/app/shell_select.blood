@@ -1,0 +1,105 @@
+/// Selecting text in a terminal with the mouse, and copying it.
+namespace potatui
+
+/// The shown shell, when it has a screen to select from.
+priv fn App.live_shell(a: App) -> Option<u64> {
+    if a.drawer_tab == .Terminal && a.shell_at < a.shells.len() && a.shells[a.shell_at].on { .Some(a.shell_at) } else { .None }
+}
+
+/// The row of the output that is at the top of the view.
+pub fn shell_top(s: vt.Terminal) -> u64 { less(s.scrollback_len(), s.viewport_offset()) }
+
+/// The cell under the pointer, or the nearest one. Rows count from the start of the output, so a
+/// selection stays on its text when more output comes.
+priv fn App.shell_cell(a: App, i: u64, x: u64, y: u64) -> vt.AbsPoint {
+    let r = a.shell_area()
+    let s: view vt.Terminal = a.shells[i].screen
+    vt.AbsPoint.new(shell_top(s) + std.num.min(less(y, r.y), less(s.rows(), 1)), std.num.min(less(x, r.x), less(s.cols(), 1)))
+}
+
+/// 0 for a blank cell, 1 for one that is part of a word, 2 for others. Paths and addresses are one word.
+priv fn shell_class(s: vt.Terminal, y: u64, x: u64) -> u64 {
+    let c = s.cell(y, x).codepoint()
+    if s.grapheme_at(y, x).len() > 0 && c <= 32 { return 1 }
+    if c <= 32 { 0 }
+    else if c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') { 1 }
+    else if "_-./~:@%+=?&#".contains(std.text.from_scalar(c)) { 1 } else { 2 }
+}
+
+/// The first and last column of the word at a cell that is in view.
+priv fn shell_word(s: vt.Terminal, at: vt.AbsPoint) -> (u64, u64) {
+    let y = std.num.min(less(at.abs_row, shell_top(s)), less(s.rows(), 1))
+    let (from, to) = (at.col, at.col)
+    let kind = shell_class(s, y, at.col)
+    while from > 0 && shell_class(s, y, from - 1) == kind { from -= 1 }
+    while to + 1 < s.cols() && shell_class(s, y, to + 1) == kind { to += 1 }
+    (from, to)
+}
+
+priv fn App.select_shell(mut a: App, i: u64, anchor: vt.AbsPoint, focus: vt.AbsPoint) {
+    a.shells[i].screen.set_selection(vt.Selection { anchor, focus, kind: .Char })
+}
+
+pub fn App.press_shell(mut a: App, x: u64, y: u64, now: u64) {
+    let .Some(i) = a.live_shell() else { return }
+    let at = a.shell_cell(i, x, y)
+    a.count_click(x, y, now)
+    a.shells[i].screen.clear_selection()
+    if a.clicks == 2 {
+        let (from, to) = shell_word(a.shells[i].screen, at)
+        a.select_shell(i, vt.AbsPoint.new(at.abs_row, from), vt.AbsPoint.new(at.abs_row, to))
+        a.drag = .ShellWords(at.abs_row, from, to)
+    } else if a.clicks == 3 {
+        let one = vt.Selection { anchor: at, focus: at, kind: .Line }
+        let full = a.shells[i].screen.modes().screen is .Alternate
+        let rows = if full { a.shells[i].screen.alt.selection_line_range(one) } else { a.shells[i].screen.primary.selection_line_range(one) }
+        let (from, to) = rows ?? (at.abs_row, at.abs_row)
+        let last = less(a.shells[i].screen.cols(), 1)
+        a.select_shell(i, vt.AbsPoint.new(from, 0), vt.AbsPoint.new(to, last))
+    } else { a.drag = .ShellSelect(at.abs_row, at.col) }
+}
+
+/// Follows the pointer with the selection, scrolling when it is above or below the terminal.
+pub fn App.drag_shell(mut a: App, x: u64, y: u64) {
+    let .Some(i) = a.live_shell() else { return }
+    let r = a.shell_area()
+    if y < r.y { a.shells[i].screen.scroll(.Delta(1)) } else if y >= r.y + r.h { a.shells[i].screen.scroll(.Delta(-1)) }
+    let at = a.shell_cell(i, x, y)
+    match a.drag {
+        .ShellSelect(row, col) => {
+            // The terminal moves a selection's start when it drops its oldest output.
+            let old = a.shells[i].screen.selection()
+            let from = if old is .Some(s) { s.anchor } else { vt.AbsPoint.new(row, col) }
+            if old is .None && at == from { return }
+            a.select_shell(i, from, at)
+        }
+        .ShellWords(row, from, to) => {
+            let (first, last) = shell_word(a.shells[i].screen, at)
+            if at.abs_row < row || (at.abs_row == row && first < from) { a.select_shell(i, vt.AbsPoint.new(row, to), vt.AbsPoint.new(at.abs_row, first)) }
+            else { a.select_shell(i, vt.AbsPoint.new(row, from), vt.AbsPoint.new(at.abs_row, if at.abs_row == row { std.num.max(to, last) } else { last })) }
+        }
+        _ => ()
+    }
+}
+
+/// Whether the shown shell has text selected.
+pub fn App.shell_selected(a: App) -> bool {
+    let .Some(i) = a.live_shell() else { return false }
+    a.shells[i].screen.selection() is .Some(_)
+}
+
+pub fn App.unselect_shell(mut a: App) { if a.live_shell() is .Some(i) { a.shells[i].screen.clear_selection() } }
+
+pub fn App.select_all_shell(mut a: App) {
+    let .Some(i) = a.live_shell() else { return }
+    let end = vt.AbsPoint.new(less(a.shells[i].screen.total_rows(), 1), less(a.shells[i].screen.cols(), 1))
+    a.select_shell(i, vt.AbsPoint.new(0, 0), end)
+}
+
+/// Copies the selection and lets it go, so the next Ctrl+C interrupts the program again.
+pub fn App.copy_shell(mut a: App) needs { Clipboard } {
+    if !a.shell_selected() { a.say("Select text in the terminal first"); return }
+    let text = a.shells[a.shell_at].screen.selected_text()
+    a.unselect_shell()
+    if text.trim().len() > 0 { a.copy_out(text) }
+}

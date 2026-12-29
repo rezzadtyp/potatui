@@ -40,12 +40,12 @@ pub fn App.run(mut a: App, id: str, now: u64) needs { std.sys.Fs, Clipboard } {
             a.say(if ok { "Redo now follows the other branch" } else { "There is only one branch here" })
         }
         "editor::Cut" => a.copy_text(true, now)
-        "editor::Copy" => a.copy_text(false, now)
+        "editor::Copy" => if a.in_shell() { a.copy_shell() } else { a.copy_text(false, now) }
         "editor::Paste" => {
             let text = Clipboard.read_text() ?? a.clip.clone()
             a.paste(text, now)
         }
-        "editor::SelectAll" => if t is .Some(i) { let n = a.tabs[i].rope.len(); a.tabs[i].select(0, n) }
+        "editor::SelectAll" => if a.in_shell() { a.select_all_shell() } else if t is .Some(i) { let n = a.tabs[i].rope.len(); a.tabs[i].select(0, n) }
         "editor::SelectLine" => if t is .Some(i) { a.select_line(i) }
         "editor::ToggleComments" => if t is .Some(i) {
             let prefix = a.ext.comment_for(a.tabs[i].path)

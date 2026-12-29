@@ -1,0 +1,70 @@
+/// Pictures in a pane. Terminals that can show real pixels get cells that stand for them (kitty's
+/// Unicode placeholders), so menus and dividers go over a picture as over text. Others get half blocks.
+namespace potatui
+
+/// Terminal image ids are the picture's number and pane, from here up.
+priv const IMAGE_BASE: u64 = 0x500000
+
+/// The most cells a placeholder can count to.
+priv const MOST_CELLS: u64 = 297
+
+pub fn image_id(id: u64, pane: u64) -> u64 { IMAGE_BASE + id * 2 + pane }
+
+/// The combining marks that number rows and columns in a placeholder.
+priv fn placeholder_marks() -> Vec<str> {
+    let out: Vec<str> = []
+    let c: u32 = 0x305
+    while c <= 0x1D244 { if ui.tokens.kitty_diacritic_index(c) is .Some(_) { out.push(std.text.from_scalar(c)) }; c += 1 }
+    out
+}
+
+fn App.draw_picture(mut a: App, mut g: terminal.Grid, r: Rect, p: u64, t: u64) {
+    a.zone(r.x, r.y, r.w, r.h, .Picture(p))
+    let .Some(pic) = a.tabs[t].picture else { return }
+    if r.w == 0 || r.h == 0 { return }
+    let (w, h) = (pic.kept.w.to_u64(), pic.kept.h.to_u64())
+    if a.graphics {
+        let (cw, ch) = (a.cell_w, a.cell_h)
+        let (pw, ph) = fit_in(w, h, std.num.min(r.w, MOST_CELLS) * cw, std.num.min(r.h, MOST_CELLS) * ch)
+        let (cols, rows) = ((pw + cw - 1) / cw, (ph + ch - 1) / ch)
+        a.shots.push(Shot { id: pic.id, pane: p, cols, rows })
+        if a.marks.len() == 0 { a.marks = placeholder_marks() }
+        let st = terminal.style_fg_bg(terminal.hex_color(image_id(pic.id, p).to_u32()), paper(a.theme.bg))
+        let one = std.text.from_scalar(ui.tokens.KITTY_PLACEHOLDER)
+        let (x0, y0) = (r.x + (r.w - cols) / 2, r.y + (r.h - rows) / 2)
+        for y in 0..rows { for x in 0..cols { let _ = text(mut g, x0 + x, y0 + y, 1, "$one${a.marks[y]}${a.marks[x]}", st) } }
+        return
+    }
+    let (cols, tall) = fit_in(w, h, r.w, r.h * 2)
+    let bg = a.theme.bg & 0xFFFFFF
+    let paper_bg = a.theme.bg
+    let .Some(k) = a.tabs[t].fit_picture(cols, tall) else { return }
+    let .Some(pic) = a.tabs[t].picture else { return }
+    let f: view Fitted = pic.fitted[k]
+    let rows = (tall + 1) / 2
+    let (x0, y0) = (r.x + (r.w - cols) / 2, r.y + (r.h - rows) / 2)
+    for y in 0..rows { for x in 0..cols {
+        let up = over(f, x, y * 2, bg)
+        let down = if y * 2 + 1 < tall { over(f, x, y * 2 + 1, bg) } else { Option<u32>.None }
+        let (glyph, fg, back) = match (up, down) {
+            (.Some(u), .Some(d)) => ("▀", u, d)
+            (.Some(u), .None) => ("▀", u, paper_bg)
+            (.None, .Some(d)) => ("▄", d, paper_bg)
+            _ => (" ", bg, paper_bg)
+        }
+        let _ = text(mut g, x0 + x, y0 + y, 1, glyph, ink(fg, back))
+    } }
+}
+
+/// A pixel's colour over the background, or `None` where it is clear.
+priv fn over(f: Fitted, x: u64, y: u64, bg: u32) -> Option<u32> {
+    let i = (y * f.w + x) * 4
+    let alpha = f.pixels[i + 3].to_u32()
+    if alpha == 0 { return .None }
+    let out: u32 = 0
+    for k in 0..3u64 {
+        let under = (bg >> (16 - k * 8).to_u32()) & 0xFF
+        out = (out << 8) | ((f.pixels[i + k].to_u32() * alpha + under * (255 - alpha)) / 255)
+    }
+    .Some(out)
+}

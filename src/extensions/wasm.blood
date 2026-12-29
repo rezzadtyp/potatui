@@ -296,8 +296,6 @@ pub fn Vm.type_of(vm: Vm, f: u32) -> u32 {
     if i < n { vm.imports[i].ty } else if i - n < vm.bodies.len() { vm.bodies[i - n].ty } else { NOT_COMPILED }
 }
 
-// ---- compiling ----
-
 priv fn Block.goto(b: Block) -> Op {
     let keep = if b.code == 0x03 { b.params } else { b.results }
     Op { code: BR, a: b.start, b: (keep.to_u64() << 32) | b.height.to_u64() }
@@ -452,8 +450,6 @@ priv fn Vm.compile(mut vm: Vm, k: u64) -> bool {
     vm.ops.push(Op { code: RET, a: ft.results, b: 0 })
     true
 }
-
-// ---- running ----
 
 /// Calls a function from outside and runs it. Works while another call waits on the host.
 pub fn Vm.invoke(mut vm: Vm, f: u32, args: [u64]) -> Exit {
@@ -820,8 +816,6 @@ priv fn binary(code: u16, x: u64, y: u64) -> u64 {
         _ => f64_of(x).copysign(f64_of(y)).to_bits()
     }
 }
-
-// ---- memory, for the owner ----
 
 pub fn Vm.u32_at(vm: Vm, at: u64) -> u32 { if at + 4 <= vm.mem.len() { std.bytes.load_u32_le(vm.mem, at) } else { 0 } }
 pub fn Vm.u16_at(vm: Vm, at: u64) -> u16 { if at + 2 <= vm.mem.len() { std.bytes.load_u16_le(vm.mem, at) } else { 0 } }

@@ -1,0 +1,117 @@
+namespace potatui
+
+/// A picture file: `w` by `h`, red above and blue below.
+priv fn flag_png(w: u64, h: u64) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0..h { for _ in 0..w { pixels.push_bytes(if y < h / 2 { b"\xff\x00\x00\xff" } else { b"\x00\x00\xff\xff" }) } }
+    image.png_encode(image.Image { w: w.to_u32(), h: h.to_u32(), pixels }) ?? []
+}
+
+priv fn show_flag(mut r: Rig, w: u64, h: u64) needs { std.sys.Fs, Clipboard } {
+    std.sys.Fs.write("/p/flag.png", flag_png(w, h)) ?? ()
+    r.app.refresh_tree()
+    r.click_on("flag.png")
+}
+
+test "picture: a click opens it in half blocks, in its colours and in the middle" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        show_flag(mut r, 40, 20)
+        assert r.app.tabs.len() == 1
+        assert r.screen().contains("40 × 20  PNG")
+        let (x, y) = r.find("▀")
+        let p = r.app.layout().panes[0]
+        assert x == p.x + (p.w - 40) / 2 && y == p.y + (p.h - 10) / 2
+        assert terminal.cell_style(r.grid, x + 5, y + 1).fg == terminal.hex_color(0xFF0000)
+        assert terminal.cell_style(r.grid, x + 5, y + 8).bg == terminal.hex_color(0x0000FF)
+        assert terminal.cell_text(r.grid, x + 39, y) == "▀" && terminal.cell_text(r.grid, x + 40, y) != "▀"
+    }
+}
+
+test "picture: no key or command changes the file" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        show_flag(mut r, 40, 20)
+        r.app.clip = "kept"
+        r.typing("abc")
+        r.key(terminal.KEY_ENTER, 0)
+        for id in ["editor::Paste", "editor::ToggleComments", "editor::Cut", "editor::Copy", "workspace::Save"] { r.app.run(id, r.now) }
+        assert !r.app.tabs[0].is_dirty() && r.app.clip == "kept"
+        assert std.sys.Fs.read("/p/flag.png")? == flag_png(40, 20)
+    }
+}
+
+test "picture: a changed file is shown again, and a damaged one is refused" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        show_flag(mut r, 40, 20)
+        std.sys.Fs.write("/p/flag.png", flag_png(20, 20))?
+        r.app.disk_changed(false, ["/p/flag.png"], r.now)
+        assert r.screen().contains("20 × 20  PNG")
+        std.sys.Fs.write("/p/flag.png", b"\x89PNG\r\n\x1a\n\x00\x00".to_vec())?
+        r.app.disk_changed(false, ["/p/flag.png"], r.now)
+        assert r.screen().contains("20 × 20  PNG")
+        r.app.close_tab(0)
+        r.click_on("flag.png")
+        assert r.app.tabs.len() == 0 && r.screen().contains("damaged or not an image")
+    }
+}
+
+test "picture: a terminal with pixels gets them once, a new place for a new size, and none after closing" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.graphics = true
+        show_flag(mut r, 400, 200)
+        r.paint()
+        let shot = r.app.shots[0]
+        assert shot.cols == 40 && shot.rows == 10
+        let l = Gallery {}
+        let first = l.sync(r.app).to_str()?
+        assert first.contains("a=t,q=2,i=${image_id(shot.id, 0)},f=24,s=400,v=200,m=1;") && first.contains("a=p,U=1") && first.contains("c=40,r=10")
+        r.paint()
+        assert l.sync(r.app).len() == 0
+        r.app.side_w = 70
+        r.paint()
+        let again = l.sync(r.app).to_str()?
+        assert again.contains("a=p,U=1") && !again.contains("a=t")
+        r.app.close_tab(0)
+        r.paint()
+        assert l.sync(r.app).to_str()?.contains("a=d,d=I")
+        assert l.clear().len() == 0
+    }
+}
+
+test "picture: a menu goes over it, and both panes and every size draw" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        show_flag(mut r, 300, 200)
+        r.app.run("pane::SplitRight", r.now)
+        let p = r.app.layout().panes[1]
+        r.mouse(terminal.MOUSE_PRESS, 2, p.x + 5, p.y + 5, 0)
+        assert r.screen().contains("Copy Path") && r.app.pane == 1
+        for on in [false, true] {
+            r.app.graphics = on
+            for cols in 1..60u64 { for rows in 1..14u64 {
+                r.app.cols = cols
+                r.app.rows = rows
+                let g = terminal.new_grid(cols, rows)
+                r.app.draw(mut g)
+            } }
+        }
+    }
+}
+
+test "picture: fitting keeps the shape and never enlarges" {
+    assert fit_in(4000, 3000, 1600, 1600) == (1600, 1200)
+    assert fit_in(100, 1000, 80, 50) == (5, 50)
+    assert fit_in(16, 16, 80, 50) == (16, 16)
+    assert fit_in(5000, 1, 80, 50) == (80, 1)
+}
+
+test "picture: a camera's turn is read from both byte orders" {
+    let big = b"\xff\xd8\xff\xe1\x00\x22Exif\x00\x00MM\x00\x2a\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00"
+    let little = b"\xff\xd8\xff\xe1\x00\x22Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x08\x00\x00\x00"
+    assert jpeg_turn(big) == 6 && jpeg_turn(little) == 8
+    for n in 0..big.len() { let _ = jpeg_turn(big[..n]) }
+    assert jpeg_turn(b"\x89PNG") == 1
+}

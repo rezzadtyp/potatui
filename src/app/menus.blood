@@ -37,6 +37,14 @@ pub fn App.open_menu(mut a: App, hit: Hit, x: u64, y: u64) {
                 ("Save", "workspace::Save"), ("Reveal in Explorer", "project_panel::RevealInFileManager")
             ])
         }
+        .Picture(p) => {
+            a.pane = p
+            a.focus = .Editor
+            a.rows(mut out, [
+                ("Copy Path", "workspace::CopyPath"), ("Copy Relative Path", "workspace::CopyRelativePath"), ("Reveal in Explorer", "project_panel::RevealInFileManager")
+                ("", ""), ("Split Right", "pane::SplitRight"), ("Close", "pane::CloseActiveItem")
+            ])
+        }
         .Tab(t) | .TabClose(t) => {
             a.shown[a.pane] = t
             a.focus = .Editor
@@ -101,7 +109,7 @@ priv fn App.file_rows(mut a: App, mut out: Vec<Item>, i: u64) {
 
 priv fn App.drawer_rows(a: App, mut out: Vec<Item>, hit: Hit, y: u64) {
     match a.drawer_tab {
-        .Terminal => a.rows(mut out, [("Paste", "editor::Paste"), ("", ""), ("New Terminal", "workspace::NewTerminal"), ("Close Terminal", "terminal::Close")])
+        .Terminal => a.rows(mut out, [("Copy", "editor::Copy"), ("Paste", "editor::Paste"), ("Select All", "editor::SelectAll"), ("", ""), ("New Terminal", "workspace::NewTerminal"), ("Close Terminal", "terminal::Close")])
         .Output => {
             if a.output.len() > 0 { out.push(Item { label: "Copy All", detail: "", value: "$COPY${std.text.join(a.output, "\n")}" }) }
             a.rows(mut out, [("Run Build Task", "task::Spawn")])

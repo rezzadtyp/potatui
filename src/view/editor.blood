@@ -14,6 +14,7 @@ fn App.draw_pane(mut a: App, mut g: terminal.Grid, r: Rect, p: u64) {
         }
         return
     }
+    if a.tabs[t].picture is .Some(_) { a.draw_picture(mut g, r, p, t); return }
     let gutter = gutter_width(a.tabs[t])
     if r.w < gutter + 2 { return }
     let width = r.w - gutter - 1

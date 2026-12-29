@@ -1,0 +1,73 @@
+/// Gives the terminal the pixels of the pictures on the screen, in kitty's graphics protocol.
+namespace potatui
+
+priv const CHUNK: u64 = 4096
+
+/// What the terminal holds.
+struct Gallery { sent: Vec<Shot> = [] }
+
+/// What to write so the terminal has every picture that was drawn, and no others for closed tabs.
+/// Pixels go once; another size only needs a new placement.
+fn Gallery.sync(mut l: Gallery, a: App) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let open: Vec<u64> = []
+    for b in a.tabs { if b.picture is .Some(p) { open.push(p.id) } }
+    for s in l.sent { if !open.contains(s.id) { forget(mut out, s) } }
+    l.sent.retain { s => open.contains(s.id) }
+    for s in a.shots {
+        if l.sent.contains(s) { continue }
+        let id = image_id(s.id, s.pane)
+        if l.sent.find_index({ o => o.id == s.id && o.pane == s.pane }) is .Some(i) { l.sent[i] = s }
+        else {
+            for b in a.tabs { if b.picture is .Some(p) { if p.id == s.id { send(mut out, id, p.kept) } } }
+            l.sent.push(s)
+        }
+        out.push_str("\x1b_Ga=p,U=1,q=2,i=$id,p=1,c=${s.cols},r=${s.rows}\x1b\\")
+    }
+    out
+}
+
+/// What to write so the terminal frees all of it.
+fn Gallery.clear(mut l: Gallery) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for s in l.sent { forget(mut out, s) }
+    l.sent = []
+    out
+}
+
+priv fn forget(mut out: std.bytes.Bytes, s: Shot) { out.push_str("\x1b_Ga=d,d=I,q=2,i=${image_id(s.id, s.pane)}\x1b\\") }
+
+priv fn send(mut out: std.bytes.Bytes, id: u64, p: image.Image) {
+    let clear = false
+    let i: u64 = 3
+    while i < p.pixels.len() { if p.pixels[i] != 255 { clear = true; break }; i += 4 }
+    let rgb: Vec<u8> = []
+    if !clear {
+        rgb = Vec.with_capacity(p.pixels.len() / 4 * 3)
+        let k: u64 = 0
+        while k < p.pixels.len() { rgb.push_bytes(p.pixels.view_of()[k..k + 3]); k += 4 }
+    }
+    let data = std.enc.base64_str(if clear { p.pixels.view_of() } else { rgb.view_of() }, .Standard)
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + CHUNK, data.len())
+        out.push_str("\x1b_G")
+        if at == 0 { out.push_str("a=t,q=2,i=$id,f=${if clear { "32" } else { "24" }},s=${p.w},v=${p.h},") }
+        out.push_str("m=${if end < data.len() { "1" } else { "0" }};")
+        out.push_str(data[at..end])
+        out.push_str("\x1b\\")
+        at = end
+    }
+}
+
+/// Whether the terminal can put pictures behind cells. Others know the protocol but not that part.
+fn shows_pictures(c: terminal.Caps) -> bool {
+    c.resolve_image_protocol() is .Kitty && c.kind is .Kitty | .Ghostty && c.color is .Truecolor
+}
+
+/// Takes in a cell's size in pixels, or a usual one where the terminal does not say.
+fn App.fit_cells(mut a: App, s: terminal.Winsize) {
+    let known = s.ws_xpixel > 0 && s.ws_ypixel > 0 && s.ws_col > 0 && s.ws_row > 0
+    a.cell_w = if known { std.num.max(s.ws_xpixel / s.ws_col, 1).to_u64() } else { 10 }
+    a.cell_h = if known { std.num.max(s.ws_ypixel / s.ws_row, 1).to_u64() } else { 20 }
+}

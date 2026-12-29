@@ -1,0 +1,109 @@
+/// Pictures: reading image files into a tab, and fitting them to a pane.
+namespace potatui
+
+/// The longest side kept in memory; larger pictures are scaled down as they are opened.
+priv const KEPT_SIDE: u64 = 1600
+
+/// A picture scaled to so many half cells, for terminals that show only text.
+pub struct Fitted { pub w: u64, pub h: u64, pub pixels: Vec<u8> }
+
+pub struct Picture {
+    /// New each time a file is read, so the terminal is never left with old pixels.
+    pub id: u64
+    pub kind: str
+    /// The size in the file, turned the right way up.
+    pub w: u64
+    pub h: u64
+    pub bytes: u64
+    pub kept: image.Image
+    pub fitted: Vec<Fitted> = []
+}
+
+/// A picture on the screen: which one, in which pane, over how many cells.
+@derive(Copy, Eq)
+pub struct Shot { pub id: u64, pub pane: u64, pub cols: u64, pub rows: u64 }
+
+pub fn is_picture_name(path: str) -> bool {
+    let name = std.text.ascii_lower_str(file_name(path))
+    for end in [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".qoi", ".ppm", ".tga", ".tif", ".tiff"] { if name.ends_with(end) { return true } }
+    false
+}
+
+priv fn be16(b: [u8], at: u64) -> u64 { if at + 2 > b.len() { 0 } else { b[at].to_u64() * 256 + b[at + 1].to_u64() } }
+priv fn le16(b: [u8], at: u64) -> u64 { if at + 2 > b.len() { 0 } else { b[at + 1].to_u64() * 256 + b[at].to_u64() } }
+
+/// How a camera held the picture, from 1 (upright) to 8, as the EXIF part of a JPEG says.
+pub fn jpeg_turn(b: [u8]) -> u64 {
+    if be16(b, 0) != 0xFFD8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= b.len() && b[at] == 0xFF && b[at + 1] != 0xDA {
+        if b[at + 1] == 0xE1 && be16(b, at + 4) == 0x4578 && be16(b, at + 6) == 0x6966 {
+            let base = at + 10
+            let little = be16(b, base) == 0x4949
+            let ifd = base + if little { le16(b, base + 4) + le16(b, base + 6) * 65536 } else { be16(b, base + 4) * 65536 + be16(b, base + 6) }
+            let count = if little { le16(b, ifd) } else { be16(b, ifd) }
+            for i in 0..count {
+                let e = ifd + 2 + i * 12
+                if (if little { le16(b, e) } else { be16(b, e) }) != 0x112 { continue }
+                let v = if little { le16(b, e + 8) } else { be16(b, e + 8) }
+                return if v >= 1 && v <= 8 { v } else { 1 }
+            }
+        }
+        at += 2 + std.num.max(be16(b, at + 2), 2)
+    }
+    1
+}
+
+/// Turns or mirrors a picture upright from EXIF orientation `how`.
+priv fn upright(move p: image.Image, how: u64) -> image.Image {
+    if how <= 1 { return p }
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    let (cols, rows) = if how >= 5 { (h, w) } else { (w, h) }
+    let out: Vec<u8> = Vec.with_capacity(cols * rows * 4)
+    for y in 0..rows { for x in 0..cols {
+        let (sx, sy) = match how {
+            2 => (w - 1 - x, y), 3 => (w - 1 - x, h - 1 - y), 4 => (x, h - 1 - y), 5 => (y, x)
+            6 => (y, h - 1 - x), 7 => (w - 1 - y, h - 1 - x), _ => (w - 1 - y, x)
+        }
+        let from = (sy * w + sx) * 4
+        out.push_bytes(p.pixels.view_of()[from..from + 4])
+    } }
+    image.Image { w: cols.to_u32(), h: rows.to_u32(), pixels: move out }
+}
+
+/// `w` by `h` made to fit in `most_w` by `most_h` without changing its shape or enlarging it.
+pub fn fit_in(w: u64, h: u64, most_w: u64, most_h: u64) -> (u64, u64) {
+    if w <= most_w && h <= most_h { return (std.num.max(w, 1), std.num.max(h, 1)) }
+    if w * most_h > h * most_w { (std.num.max(most_w, 1), std.num.max(h * most_w / w, 1)) } else { (std.num.max(w * most_h / h, 1), std.num.max(most_h, 1)) }
+}
+
+/// Reads an image file's bytes. Fails with why it cannot be shown.
+pub fn App.read_picture(mut a: App, bytes: [u8]) -> Result<Picture, str> {
+    try {
+        let head = image.inspect(bytes, image.Caps.default())?
+        let all = image.decode(bytes, image.Caps.default())?
+        let (w, h) = fit_in(all.w.to_u64(), all.h.to_u64(), KEPT_SIDE, KEPT_SIDE)
+        let how = jpeg_turn(bytes)
+        let kept = if w == all.w.to_u64() && h == all.h.to_u64() { move all } else { image.resize(all, w.to_u32(), h.to_u32())? }
+        let (fw, fh) = (head.w.to_u64(), head.h.to_u64())
+        a.pictures_made += 1
+        .Ok(Picture {
+            id: a.pictures_made, kind: std.text.ascii_upper_str(head.format.mime().replace("image/x-", "").replace("image/", "").replace("portable-pixmap", "ppm"))
+            w: if how >= 5 { fh } else { fw }, h: if how >= 5 { fw } else { fh }, bytes: bytes.len(), kept: upright(move kept, how)
+        })
+    } catch {
+        image.Error.PixelLimit { w, h } => .Err("is too large to show ($w × $h)")
+        image.Error.Unsupported => .Err("is a kind of image that cannot be shown")
+        image.Error.Malformed => .Err("is damaged or not an image")
+    }
+}
+
+/// The picture at `w` by `h` pixels. The last two sizes are kept, one for each pane.
+pub fn Picture.fit(mut p: Picture, w: u64, h: u64) -> Option<u64> {
+    if p.fitted.find_index({ f => f.w == w && f.h == h }) is .Some(i) { return .Some(i) }
+    let small = image.resize(p.kept, w.to_u32(), h.to_u32()) ?? return .None
+    if p.fitted.len() > 1 { let _ = try p.fitted.remove(0) }
+    let image.Image { pixels, .. } = small
+    p.fitted.push(Fitted { w, h, pixels: move pixels })
+    .Some(p.fitted.len() - 1)
+}

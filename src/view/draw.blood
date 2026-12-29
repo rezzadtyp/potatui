@@ -20,6 +20,7 @@ fn App.zone(mut a: App, x: u64, y: u64, w: u64, h: u64, hit: Hit) { a.zones.push
 /// that changed.
 pub fn App.draw(mut a: App, mut g: terminal.Grid) {
     a.zones = []
+    a.shots = []
     a.fit_tabs()
     terminal.hide_cursor(mut g)
     fill(mut g, Rect { x: 0, y: 0, w: g.cols, h: g.rows }, a.theme.bg)

@@ -28,6 +28,7 @@ pub enum Hit {
     Text(u64)
     Number(u64)
     Track(u64)
+    Picture(u64)
     SideEdge
     DrawerEdge
     SplitEdge

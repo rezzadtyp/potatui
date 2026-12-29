@@ -70,6 +70,8 @@ pub fn Keymap.default() -> Keymap {
     k.bind("ctrl-shift-z", "editor::Redo")
     // Few terminals can send ctrl and a comma.
     k.bind("ctrl-,", "zed::OpenSettings")
+    // What terminals use, because ctrl-c also interrupts.
+    k.bind("ctrl-shift-c", "editor::Copy")
     // Many terminals send ctrl-shift-f as ctrl-f.
     k.bind("ctrl-shift-f", "pane::DeploySearch")
     for n in 1..10u64 { k.bind("alt-$n", "$TAB_COMMAND$n") }

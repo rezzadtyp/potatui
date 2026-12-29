@@ -24,6 +24,10 @@ fn App.draw_status(mut a: App, mut g: terminal.Grid, r: Rect) {
     }
     if a.toast.len() > 0 { let _ = text(mut g, x, r.y, less(limit, x), a.toast, ink(a.theme.warning, bar)); return }
     let .Some(t) = a.current() else { return }
+    if a.tabs[t].picture is .Some(p) {
+        let _ = text(mut g, x, r.y, less(limit, x), "${p.w} × ${p.h}  ${p.kind}  ${memory((p.bytes + 1023) / 1024)}", ink(muted, bar))
+        return
+    }
     let lang = if a.ext.language_for(a.tabs[t].path) is .Some(i) { a.ext.languages[i].name.clone() } else { let l = language_of(a.tabs[t].path); if l.len() == 0 { "Plain Text" } else { l } }
     let eol = if a.tabs[t].crlf { "CRLF" } else { "LF" }
     let _ = text(mut g, x, r.y, less(limit, x), "Ln ${a.tabs[t].line() + 1}, Col ${a.tabs[t].col() + 1}  UTF-8  $eol  $lang", ink(muted, bar))

@@ -5,7 +5,7 @@ namespace potatui
 pub enum Focus { Editor, Side, Drawer }
 
 @derive(Copy, Eq)
-pub enum Drag { None, Select(u64), Words(u64, u64), Thumb(u64), SideEdge, DrawerEdge, SplitEdge, Tab(u64), ShellThumb, Row, Drop }
+pub enum Drag { None, Select(u64), Words(u64, u64), Thumb(u64), SideEdge, DrawerEdge, SplitEdge, Tab(u64), ShellThumb, ShellSelect(u64, u64), ShellWords(u64, u64, u64), Row, Drop }
 
 pub struct App {
     pub root: str
@@ -68,6 +68,14 @@ pub struct App {
     pub lsp_paused: bool = false
     pub rss_kb: u64 = 0
     pub quit: bool = false
+    /// Whether the terminal shows real pixels, and how many a cell has.
+    pub graphics: bool = false
+    pub cell_w: u64 = 10
+    pub cell_h: u64 = 20
+    /// The pictures drawn last.
+    pub shots: Vec<Shot> = []
+    marks: Vec<str> = []
+    pictures_made: u64 = 0
     pub shells: Vec<Shell> = []
     /// The shell that is shown.
     pub shell_at: u64 = 0

@@ -111,3 +111,87 @@ test "terminal: beside the code and back, with a divider and focus keys" {
         assert r.app.shells.len() == 1
     }
 }
+
+test "terminal: dragging selects text, and copying it gives ctrl-c back to the program" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let (x, y) = r.find("line38")
+        r.drag((x + 4, y), (x + 5, y + 1))
+        r.paint()
+        assert terminal.cell_style(r.grid, x + 4, y).bg == terminal.hex_color(r.app.theme.selection)
+        assert terminal.cell_style(r.grid, x + 3, y).bg != terminal.hex_color(r.app.theme.selection)
+        r.app.jobs = []
+        r.ctrl('c')
+        assert r.app.clip == "38\nline39"
+        assert r.app.jobs == [Job.Osc52("38\nline39")]
+        // Nothing is selected now, so the program gets the key.
+        r.app.jobs = []
+        r.ctrl('c')
+        assert r.app.jobs == [Job.TerminalKey { code: 'c', mods: terminal.MOD_CTRL, key: 0 }]
+        assert r.app.clip == "38\nline39"
+    }
+}
+
+test "terminal: a click selects nothing and typing drops the selection" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let (x, y) = r.find("line38")
+        r.click(x, y)
+        assert !r.app.shell_selected()
+        r.drag((x, y), (x + 3, y))
+        assert r.app.shell_selected()
+        r.typing("a")
+        assert !r.app.shell_selected()
+    }
+}
+
+test "terminal: double click takes a word, also a path, and triple click a wrapped line" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let w = r.app.shell_area().w
+        let long = "x".repeat(w + 5)
+        r.app.shells[0].screen.feed("see (src/main.rs:12) now\r\n$long\r\n")
+        let (x, y) = r.find("main.rs")
+        r.now += 1000
+        for _ in 0..2 { r.mouse(terminal.MOUSE_PRESS, 0, x, y, 0); r.mouse(terminal.MOUSE_RELEASE, 0, x, y, 0) }
+        assert r.app.shells[0].screen.selected_text() == "src/main.rs:12"
+        r.now += 1000
+        for _ in 0..3 { r.mouse(terminal.MOUSE_PRESS, 0, x, y + 1, 0); r.mouse(terminal.MOUSE_RELEASE, 0, x, y + 1, 0) }
+        assert r.app.shells[0].screen.selected_text() == long
+    }
+}
+
+test "terminal: a selection scrolls past the edge and stays on its text" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let at = r.app.shell_area()
+        let (x, y) = r.find("line40")
+        r.mouse(terminal.MOUSE_PRESS, 0, x + 5, y, 0)
+        for _ in 0..3 { r.mouse(terminal.MOUSE_DRAG, 0, at.x, at.y - 1, 0) }
+        r.mouse(terminal.MOUSE_RELEASE, 0, at.x, at.y - 1, 0)
+        assert r.app.shells[0].screen.primary.scroll_offset == 3
+        let kept = r.app.shells[0].screen.selected_text()
+        assert kept.starts_with("line30\nline31\n") && kept.ends_with("\nline40")
+        r.app.shells[0].screen.feed("more\r\nmore\r\n")
+        assert r.app.shells[0].screen.selected_text() == kept
+    }
+}
+
+test "terminal: the menu copies the selection and selects all" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let (x, y) = r.find("line38")
+        r.drag((x, y), (x + 5, y))
+        r.mouse(terminal.MOUSE_PRESS, 2, x, y, 0)
+        r.click_on("Copy ")
+        assert r.app.clip == "line38"
+        r.mouse(terminal.MOUSE_PRESS, 2, x, y, 0)
+        r.click_on("Select All")
+        assert r.app.shells[0].screen.selected_text().starts_with("line1\nline2\n")
+    }
+}

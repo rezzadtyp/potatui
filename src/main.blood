@@ -50,6 +50,9 @@ priv fn edit(root: str, file: Option<str>) needs {
     a.zed_keys = std.sys.Fs.read_text(std.path.join(config, "keymap.json")) ?? ""
     a.load_settings()
     if file is .Some(f) { let _ = a.open(f) }
+    a.fit_cells(size)
+    let gallery = Gallery {}
+    let pictures: u64 = 0
     let ch = terminal.WakeChannel.open()
     let rev: u64 = 1
     let dirty = true
@@ -82,9 +85,14 @@ priv fn edit(root: str, file: Option<str>) needs {
                 dirty = true
             }
         }
+        if shows_pictures(u.caps) != a.graphics { a.graphics = !a.graphics; dirty = true }
         if dirty {
             if now_ms() >= rss_at { a.rss_kb = rss_kb(); rss_at = now_ms() + 1000 }
             a.draw(mut u.grid)
+            let pixels = gallery.sync(a)
+            if pixels.len() > 0 && !h.write(pixels) { break }
+            // Decoding a picture takes many times the memory that is kept.
+            if a.pictures_made != pictures { pictures = a.pictures_made; pixels = std.bytes.Bytes.new(); let _ = std.mem.trim_heap(); rss_at = 0 }
             rev += 1
             dirty = false
         }
@@ -105,6 +113,7 @@ priv fn edit(root: str, file: Option<str>) needs {
             let s = h.size()
             if s.ws_col > 0 && s.ws_row > 0 {
                 u.fit(s.ws_col, s.ws_row)
+                a.fit_cells(s)
                 a.handle(.Resize { cols: s.ws_col.to_u64(), rows: s.ws_row.to_u64() }, now_ms())
                 dirty = true
             }
@@ -121,6 +130,7 @@ priv fn edit(root: str, file: Option<str>) needs {
         }
         if d.pump(mut a, now_ms()) { dirty = true }
     }
+    let _ = h.write(gallery.clear())
     ch.close()
     watch.close()
     let Desk { procs, .. } = d
