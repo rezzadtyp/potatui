@@ -8,6 +8,10 @@ cd "$(dirname "$0")"
 file=potatui-linux-x86_64.tar.gz
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
+# Arch installs musl here, where Blood doesn't look by itself.
+if [[ -z "${BLOOD_MUSL_SYSROOT:-}" && -f /usr/lib/musl/include/stdlib.h ]]; then
+  export BLOOD_MUSL_SYSROOT=/usr/lib/musl
+fi
 # Blood builds for CPUs with AVX2 by default; `generic` starts on older ones too.
 BLOOD_CPU=generic blood build --target x86_64-unknown-linux-musl -o "$work/potatui"
 if readelf -l "$work/potatui" | grep -q INTERP; then echo "release: the program is not static" >&2; exit 1; fi
