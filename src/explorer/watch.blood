@@ -1,0 +1,93 @@
+/// Notices files that change on disk.
+namespace potatui
+
+/// Closed after writing, moved, made, deleted, or the folder itself went; folders only.
+priv const WATCHED: u32 = 0x0100_0FC8
+priv const CLOSE_WRITE: u32 = 0x8
+priv const LISTING: u32 = 0x3C0
+priv const OVERFLOW: u32 = 0x4000
+priv const GONE: u32 = 0x8000
+/// Changes that come together are shown together.
+priv const SETTLE_MS: u64 = 100
+
+priv struct Watched { dir: str, wd: i32 }
+
+/// Tells when a folder that is on the screen changes. The kernel reports it, so nothing polls.
+struct Watcher {
+    /// -1 where the kernel cannot watch; the tree is then read again only after a save.
+    fd: i32 = -1
+    ep: i32 = -1
+    dirs: Vec<Watched> = []
+    tree: bool = false
+    files: Vec<str> = []
+    at: Option<u64> = .None
+}
+
+fn Watcher.open() -> Watcher needs { std.sys.Fs } {
+    try { let h = std.sys.pal_watch_linux_open()?; Watcher { fd: h.ifd, ep: h.ep } } catch { std.sys.IoError { .. } => Watcher {} }
+}
+
+fn Watcher.close(mut w: Watcher) needs { std.sys.Fs } { std.sys.pal_watch_linux_close(w.fd, w.ep); w.fd = -1; w.ep = -1 }
+
+/// Watches exactly these folders.
+fn Watcher.follow(mut w: Watcher, want: Vec<str>) needs { std.sys.Fs } {
+    if w.fd < 0 { return }
+    let i: u64 = 0
+    while i < w.dirs.len() {
+        if want.contains(w.dirs[i].dir) { i += 1; continue }
+        let wd = w.dirs[i].wd
+        let _ = try w.dirs.remove(i)
+        // Two paths to one folder share a watch.
+        if w.dirs.find_index({ d => d.wd == wd }) is .None { std.sys.pal_watch_linux_rm_watch(w.fd, wd) }
+    }
+    for dir in want {
+        if w.dirs.find_index({ d => d.dir == dir }) is .None {
+            w.dirs.push(Watched { dir: dir.clone(), wd: std.sys.pal_watch_linux_add_watch(w.fd, dir, WATCHED) })
+        }
+    }
+}
+
+priv fn word(b: Vec<u8>, at: u64) -> u32 { b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24) }
+
+/// Takes in what the kernel has reported.
+fn Watcher.read(mut w: Watcher, now: u64) needs { std.sys.Fs } {
+    if w.fd < 0 { return }
+    let buf: Vec<u8> = Vec.filled(16384, 0)
+    loop {
+        let got = std.sys.pal_watch_linux_read(w.fd, mut buf)
+        if got <= 0 { return }
+        let end = got.to_u64()
+        let i: u64 = 0
+        while i + 16 <= end {
+            let wd = word(buf, i).to_i64()
+            let mask = word(buf, i + 4)
+            let size = word(buf, i + 12).to_u64()
+            let stop = i + 16
+            while stop < i + 16 + size && buf[stop] != 0 { stop += 1 }
+            let name = std.text.from_utf8_lossy(buf.view_of()[i + 16..stop])
+            i += 16 + size
+            if (mask & (LISTING | OVERFLOW | GONE)) != 0 { w.tree = true }
+            if (mask & (CLOSE_WRITE | LISTING)) != 0 && name.len() > 0 {
+                for d in w.dirs { if d.wd.to_i64() == wd { let p = std.path.join(d.dir, name); if !w.files.contains(p) { w.files.push(p) } } }
+            }
+            // The folder is gone. If one of that name is there again, it gets a new watch.
+            if (mask & GONE) != 0 { w.dirs.retain { d => d.wd.to_i64() != wd } }
+            if w.at is .None { w.at = .Some(now + SETTLE_MS) }
+        }
+    }
+}
+
+/// Milliseconds until there are changes to show.
+fn Watcher.due(w: Watcher, now: u64) -> Option<u64> { if w.at is .Some(t) { .Some(less(t, now)) } else { .None } }
+
+/// Shows the changes when it is time. Returns whether there were any.
+fn Watcher.tick(mut w: Watcher, mut a: App, now: u64) -> bool needs { std.sys.Fs } {
+    let .Some(t) = w.at else { return false }
+    if now < t { return false }
+    w.at = .None
+    let files = std.mem.take(mut w.files)
+    let tree = w.tree
+    w.tree = false
+    a.disk_changed(tree, files, now)
+    true
+}

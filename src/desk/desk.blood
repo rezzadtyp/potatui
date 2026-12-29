@@ -1,0 +1,226 @@
+/// The desk does the app's outside work: it starts processes and hands back what they say.
+namespace potatui
+
+/// The event loop's outer world: children, where files go, and what to wait on.
+struct Desk {
+    procs: Vec<Proc>
+    ep: i32
+    ext_dir: str
+    cache: str
+    lsp: Lsp = Lsp {}
+    painter: Painter = Painter {}
+    /// Running extension code, one entry for each extension that was needed.
+    guests: Vec<ExtHost> = []
+    /// What a guest waits for, the server it is finding, and what the program it ran has said.
+    want: Option<Want> = .None
+    seeking: str = ""
+    kind: str = ""
+    said: Vec<u8> = []
+    placed: bool = false
+    path: str = ""
+}
+
+fn Desk.start(mut d: Desk, mut a: App, kind: Kind, id: str, argv: Vec<str>, cwd: str, rows: u64, cols: u64, env: Vec<(str, str)> = []) -> bool needs { pty.PtySys, std.os.EpollSys } {
+    try {
+        let p = launch(kind, id, argv, cwd, rows, cols, env)?
+        if p.pty.wait_handle().as_raw_fd() is .Some(fd) {
+            let _ = try std.os.EpollSys.epoll_ctl(d.ep, std.os.EPOLL_CTL_ADD, fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0))
+        }
+        d.procs.push_linear(move p)
+        true
+    } catch { std.sys.IoError { .. } => { a.say("Cannot start ${argv[0]}"); false } }
+}
+
+fn Desk.has(d: Desk, kind: Kind) -> bool {
+    for p in d.procs.view_linear() { if p.kind == kind && !p.done { return true } }
+    false
+}
+
+priv const REGISTRY: str = "https://api.zed.dev/extensions"
+
+/// Ends every child of a kind, or only the one with this id.
+fn Desk.stop(mut d: Desk, kind: Kind, id: str = "") needs { pty.PtySys, std.os.Libc } {
+    let keep = std.Vec.new_linear<Proc>()
+    loop {
+        let p = try { d.procs.pop_linear()? } catch { std.NotFound => break }
+        if p.kind == kind && (id.len() == 0 || p.id == id) { p.close() } else { keep.push_linear(move p) }
+    }
+    loop {
+        let p = try { keep.pop_linear()? } catch { std.NotFound => break }
+        d.procs.push_linear(move p)
+    }
+    keep.drain_with({ move p => p.close() })
+}
+
+/// Moves bytes between the children and the app. Returns whether anything changed.
+fn Desk.pump(mut d: Desk, mut a: App, now: u64) -> bool needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs, Clipboard } {
+    let changed = false
+    for i in 0..d.procs.len_linear() {
+        if d.procs[i].kind == .Lsp && d.lsp.out.len() > 0 { d.procs[i].out.push_bytes(d.lsp.out); d.lsp.out = [] }
+        let bytes = d.procs[i].pump()
+        if bytes.len() == 0 { continue }
+        changed = true
+        match d.procs[i].kind {
+            .Shell => {
+                let id = d.procs[i].id.clone()
+                let at = a.shells.find_index({ s => s.id == id }) ?? continue
+                a.shells[at].screen.feed(bytes)
+                let events: Vec<vt.Event> = []
+                a.shells[at].screen.drain_events(mut events)
+                for e in events { if e is .Reply(r) { d.procs[i].out.push_bytes(r.view_of()) } }
+            }
+            .Build => add_output(mut a.output, bytes)
+            .Guest => if d.said.len() < 1_000_000 { d.said.push_bytes(bytes) }
+            .Lsp => { d.lsp.feed(mut a, bytes, now); d.procs[i].out.push_bytes(d.lsp.out); d.lsp.out = [] }
+            _ => ()
+        }
+    }
+    // Children that ended.
+    let ended: Vec<(Kind, str, bool)> = []
+    let keep = std.Vec.new_linear<Proc>()
+    loop {
+        let p = try { d.procs.pop_linear()? } catch { std.NotFound => break }
+        if !p.done { keep.push_linear(move p); continue }
+        let Proc { pty: h, kind, id, .. } = p
+        ended.push((kind, id, h.close().is_success()))
+    }
+    loop {
+        let p = try { keep.pop_linear()? } catch { std.NotFound => break }
+        d.procs.push_linear(move p)
+    }
+    keep.drain_with({ move p => p.close() })
+    for (kind, id, ok) in ended { changed = true; d.ended(mut a, kind, id, ok) }
+    changed
+}
+
+priv fn Desk.ended(mut d: Desk, mut a: App, kind: Kind, id: str, ok: bool) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    let file = std.path.join(d.cache, "$id.part")
+    match kind {
+        .Shell => a.shell_ended(id)
+        .Build => { add_output(mut a.output, if ok { "\nBuild finished.\n" } else { "\nBuild failed.\n" }); a.say(if ok { "Build finished" } else { "Build failed" }) }
+        .Lsp => if !a.lsp_paused { a.lsp_status = if d.lsp.ready { "Stopped" } else { "None" }; d.lsp = Lsp {} }
+        .Guest => d.guest_done(mut a, id, ok)
+        .Search => {
+            if !ok { a.say("Cannot reach the extension marketplace"); return }
+            try { a.ext.results = parse_registry(std.sys.Fs.read_text(file)?)? } catch { BadExtension { why } => a.say(why), std.sys.IoError { .. } => a.say("Cannot read the marketplace's answer"), _ => a.say("Cannot read the marketplace's answer") }
+        }
+        .Readme => if ok {
+            let text = std.sys.Fs.read_text(file) ?? return
+            if a.tabs.find_index({ b => b.path == "$id.md" }) is .Some(t) {
+                let end = a.tabs[t].rope.len()
+                a.tabs[t].replace(end, end, "\n---\n\n$text", 0, false)
+                a.tabs[t].mark_saved()
+                a.tabs[t].move_to(0, false)
+                a.tabs[t].top = 0
+            }
+        }
+        .Download | .Github => {
+            if !ok { a.say("Cannot download $id"); return }
+            try {
+                let bytes = std.sys.Fs.read(file)?
+                let name = id.clone()
+                if kind == .Download {
+                    verify(bytes, std.sys.Fs.read_text("$file.head") ?? "")?
+                    put_extension(d.ext_dir, id, unpack(bytes)?)?
+                } else {
+                    let files = unpack(bytes)?
+                    strip_top(mut files)
+                    name = packed_id(files)?
+                    put_extension(d.ext_dir, name, files)?
+                }
+                let dir = d.ext_dir.clone()
+                a.reload_extensions(dir)
+                a.say("Installed $name")
+                if a.ext.find(name) is .Some(i) { if a.ext.installed[i].manifest.themes.len() > 0 { a.say("Installed $name. Pick its theme with F1, Color Theme.") } }
+                std.sys.Fs.remove(file)?
+                let _ = std.mem.trim_heap()
+            } catch { BadExtension { why } => a.say("$id: $why"), std.sys.IoError { .. } => a.say("Cannot store $id") }
+        }
+    }
+}
+
+priv fn curl(url: str, to: str, head: bool) -> Vec<str> {
+    let out: Vec<str> = ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", "60", "--max-filesize", "100000000", "-o", to.clone()]
+    if head { out.push("-D"); out.push("$to.head") }
+    out.push("--")
+    out.push(url.clone())
+    out
+}
+
+/// Does the work the app asked for.
+fn Desk.work(mut d: Desk, mut a: App, mut h: terminal.Host) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.sys.Fs, Clipboard } {
+    let jobs = std.mem.take(mut a.jobs)
+    let root = a.root.clone()
+    for j in jobs {
+        match j {
+            .Osc52(s) => { let _ = h.write(terminal.clip_seq_for(s, .None)) }
+            .OpenTerminal(id) => {
+                let i = a.shells.find_index({ s => s.id == id }) ?? continue
+                let (rows, cols) = (a.shells[i].screen.rows(), a.shells[i].screen.cols())
+                let on = d.start(mut a, .Shell, id, ["sh", "-c", if a.settings.shell.len() > 0 { "exec ${a.settings.shell}" } else { "exec \"$${SHELL:-sh}\"" }], root, rows, cols)
+                if on { a.shells[i].on = true } else { a.shell_ended(id) }
+            }
+            .CloseTerminal(id) => d.stop(.Shell, id)
+            .TerminalRaw(b) => if a.shell_at < a.shells.len() { d.send_shell(a.shells[a.shell_at].id, b) }
+            .TerminalInput(s) => if a.shell_at < a.shells.len() { d.send_shell(a.shells[a.shell_at].id, a.shells[a.shell_at].screen.encode_paste(s).view_of().to_vec()) }
+            .TerminalKey { code, mods, .. } => if a.shell_at < a.shells.len() {
+                let i = a.shell_at
+                a.shells[i].screen.scroll(.Bottom)
+                d.send_shell(a.shells[i].id, shell_bytes(code, mods, a.shells[i].screen.modes().app_cursor))
+            }
+            .Build => {
+                if d.has(.Build) { a.say("A build is already running"); continue }
+                a.output = []
+                let known: Option<Vec<str>> = if a.settings.build.len() > 0 { .Some(["sh", "-c", a.settings.build.clone()]) } else { build_command(root) }
+                let .Some(c) = known else { a.output.push("Nothing here says how to build this folder."); continue }
+                a.output.push("$$ ${std.text.join(c, " ")}")
+                a.output.push("")
+                let _ = d.start(mut a, .Build, "", c, root, 40, 160)
+            }
+            .SearchExtensions(q) => {
+                d.stop(.Search)
+                let file = std.path.join(d.cache, "search.part")
+                let _ = d.start(mut a, .Search, "search", curl("$REGISTRY?max_schema_version=1&filter=${query_escape(q)}", file, false), root, 24, 80)
+            }
+            .InstallExtension { id, version } => {
+                if !good_id(id) { a.say("That is not an extension id"); continue }
+                let file = std.path.join(d.cache, "$id.part")
+                let part = if version.len() > 0 && good_id(version) { "$id/$version/download" } else { "$id/download" }
+                let url = "$REGISTRY/$part?min_schema_version=0&max_schema_version=1&min_wasm_api_version=0.0.1&max_wasm_api_version=0.8.0"
+                let _ = d.start(mut a, .Download, id, curl(url, file, true), root, 24, 80)
+            }
+            .InstallGithub(url) => {
+                let .Some(repo) = github_repo(url) else { a.say("That is not a GitHub repository"); continue }
+                let id = repo.replace("/", "-")
+                let _ = d.start(mut a, .Github, id, curl("https://codeload.github.com/$repo/tar.gz/HEAD", std.path.join(d.cache, "$id.part"), false), root, 24, 80)
+            }
+            .UninstallExtension(id) => {
+                let dir = d.ext_dir.clone()
+                let at = a.ext.find(id)
+                // A dev extension lives in the user's own folder: forget it, never delete it.
+                let mine = if at is .Some(i) { a.ext.installed[i].dir.starts_with("$dir/") } else { false }
+                if mine { try { drop_extension(dir, id)? } catch { _ => a.say("Cannot remove $id") } }
+                else { a.ext.forget(id) }
+                a.reload_extensions(dir)
+                a.say("Removed $id")
+            }
+            .ExtensionReadme { id, repository } => {
+                let .Some(repo) = github_repo(repository) else { continue }
+                if !good_id(id) { continue }
+                let _ = d.start(mut a, .Readme, id, curl("https://raw.githubusercontent.com/$repo/HEAD/README.md", std.path.join(d.cache, "$id.part"), false), root, 24, 80)
+            }
+            .LspOpen(path) => d.open_lsp(mut a, path)
+            .LspRequest { path, .. } => {
+                d.open_lsp(mut a, path)
+                if d.has(.Guest) { a.say("The language server is still being set up") }
+                else if d.lsp.argv.len() == 0 || a.lsp_paused { a.say(if a.lsp_paused { "The language server is paused" } else { "No language server for this file" }) }
+                else { d.lsp.request(a, j) }
+            }
+            .LspStop => { d.stop(.Lsp); d.stop(.Guest); d.lsp = Lsp {}; d.seeking = "" }
+        }
+    }
+}
+
+priv fn Desk.send_shell(mut d: Desk, id: str, bytes: Vec<u8>) {
+    for i in 0..d.procs.len_linear() { if d.procs[i].kind == .Shell && d.procs[i].id == id { d.procs[i].out.push_bytes(bytes) } }
+}

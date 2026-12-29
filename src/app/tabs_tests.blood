@@ -1,0 +1,46 @@
+namespace potatui
+
+test "phase 1: ctrl-s saves the file" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.typing("// top")
+        assert r.screen().contains("●")
+        r.ctrl('s')
+        assert std.sys.Fs.read_text("/p/src/main.rs")?.starts_with("// topfn main")
+        assert !r.screen().contains("●")
+    }
+}
+
+test "phase 2: tabs switch by click and wheel, reorder by drag, and close" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.click(3, r.find("README.md").1)
+        assert r.app.tabs.len() == 2 && r.app.shown[0] == 1
+        r.click(r.find("main.rs").0, 0)
+        assert r.app.shown[0] == 0
+        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 6, 0, 0)
+        assert r.app.shown[0] == 1
+        r.paint()
+        let from = r.line(0).find("main.rs")?
+        let to = r.line(0).find("README.md")?
+        r.drag((r.line(0)[..from].str_width(), 0), (r.line(0)[..to].str_width(), 0))
+        assert r.app.tabs[1].path == "/p/src/main.rs" && r.app.shown[0] == 1
+        let (x, _) = r.find("×")
+        r.click(x, 0)
+        assert r.app.tabs.len() == 1 && r.app.tabs[0].path == "/p/src/main.rs"
+    }
+}
+
+test "phase 2: a changed tab needs a second click to close" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.typing("x")
+        r.click_on("●")
+        assert r.app.tabs.len() == 1 && r.screen().contains("unsaved changes")
+        r.click_on("●")
+        assert r.app.tabs.len() == 0
+    }
+}

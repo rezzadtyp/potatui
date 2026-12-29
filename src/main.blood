@@ -1,0 +1,163 @@
+/// The program: the terminal it runs in and the loop that feeds the app.
+namespace potatui
+
+priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+
+/// Resident memory, from the kernel's own count.
+priv fn rss_kb() -> u64 needs { std.sys.Fs } {
+    let s = std.sys.Fs.read_text("/proc/self/status") ?? return 0
+    let at = s.find("VmRSS:") ?? return 0
+    let end = s.find_from("kB", at) ?? return 0
+    std.num.parse_u64(s[at + 6..end].trim()) ?? 0
+}
+
+priv fn branch_of(root: str) -> str needs { std.sys.Fs } {
+    let s = std.sys.Fs.read_text(std.path.join(root, ".git/HEAD")) ?? return ""
+    if s.starts_with("ref: refs/heads/") { s[16..].trim() } else { s[..std.num.min(s.len(), 7)].clone() }
+}
+
+priv fn to_input(e: terminal.Event, u: terminal.Screen) -> Option<Input> {
+    match e {
+        .Key { code, mods, kind, key, .. } => if kind == terminal.KEY_RELEASE { .None } else { .Some(.Key { code, mods, key }) }
+        .Mouse { kind, button, col, row, mods, .. } => .Some(.Mouse { kind, button, x: col.to_u64(), y: row.to_u64(), mods })
+        .Paste { span } => .Some(.Paste(std.text.from_utf8_lossy(u.rx.view_of()[span.off.to_u64()..span.off.to_u64() + span.len.to_u64()])))
+        .Resize { cols, rows, .. } => .Some(.Resize { cols: cols.to_u64(), rows: rows.to_u64() })
+        _ => .None
+    }
+}
+
+/// Runs the editor until the user quits. It sleeps in the kernel while nothing happens.
+priv fn edit(root: str, file: Option<str>) needs {
+    terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.os.EpollSys, pty.PtySys
+    std.sys.Fs, std.sys.Env, Clipboard
+} {
+    let h = terminal.Host.open()
+    let size = h.size()
+    let (cols, rows) = (std.num.max(size.ws_col, 1), std.num.max(size.ws_row, 1))
+    let u = terminal.Screen.from_caps(terminal.caps_from_env(), .Dark, cols, rows)
+    let a = App.new(root, cols.to_u64(), rows.to_u64())
+    let config = config_dir()
+    let d = Desk {
+        procs: std.Vec.new_linear<Proc>(), ep: std.os.EpollSys.epoll_create1(std.os.EPOLL_CLOEXEC) ?? -1
+        path: std.sys.Env.var("PATH") ?? ""
+        ext_dir: std.path.join(config, "extensions"), cache: std.path.join(config, "cache")
+    }
+    for p in [d.ext_dir.clone(), d.cache.clone()] { let _ = try std.sys.Fs.make_dir_all(p) }
+    a.branch = branch_of(root)
+    let ext_dir = d.ext_dir.clone()
+    a.reload_extensions(ext_dir)
+    a.settings_path = std.path.join(config, "settings.toml")
+    a.zed_keys = std.sys.Fs.read_text(std.path.join(config, "keymap.json")) ?? ""
+    a.load_settings()
+    if file is .Some(f) { let _ = a.open(f) }
+    let ch = terminal.WakeChannel.open()
+    let rev: u64 = 1
+    let dirty = true
+    let rss_at: u64 = 0
+    let buf: Vec<u8> = Vec.filled(65536, 0)
+    let watch = Watcher.open()
+    if watch.fd >= 0 { let _ = try std.os.EpollSys.epoll_ctl(d.ep, std.os.EPOLL_CTL_ADD, watch.fd, std.os.ep_entry_for(std.os.host_cpu(), std.os.EPOLLIN, 0)) }
+    let idle = false
+    while !a.quit {
+        d.work(mut a, mut h)
+        d.lsp.sync(a)
+        if watch.tick(mut a, now_ms()) { dirty = true }
+        // Only an event can change which folders are shown.
+        if dirty { watch.follow(a.watch_dirs()) }
+        if d.painter.tick(mut a, now_ms()) { dirty = true }
+        // Suspending frees every guest and grammar.
+        if a.ext.suspended && d.guests.len() > 0 { d.stop(.Guest); d.guests = []; d.want = .None; d.seeking = ""; dirty = true }
+        if a.ext.suspended != idle { idle = a.ext.suspended; if idle { let _ = std.mem.trim_heap(); rss_at = 0 } }
+        let modules = d.guests.len() + d.painter.count()
+        let kb = d.painter.kb()
+        for g in d.guests { kb += g.kb() }
+        if modules != a.ext.host_modules || kb != a.ext.host_kb { a.ext.host_modules = modules; a.ext.host_kb = kb; dirty = true }
+        let r = a.shell_area()
+        if r.h > 0 && r.w > 1 {
+            for k in 0..a.shells.len() {
+                if a.shells[k].screen.rows() == r.h && a.shells[k].screen.cols() == r.w { continue }
+                a.shells[k].screen.resize(r.h, r.w)
+                let id = a.shells[k].id.clone()
+                for i in 0..d.procs.len_linear() { if d.procs[i].kind == .Shell && d.procs[i].id == id { let _ = try d.procs[i].pty.resize(pty.WinSize.new(r.h.to_u16(), r.w.to_u16())) } }
+                dirty = true
+            }
+        }
+        if dirty {
+            if now_ms() >= rss_at { a.rss_kb = rss_kb(); rss_at = now_ms() + 1000 }
+            a.draw(mut u.grid)
+            rev += 1
+            dirty = false
+        }
+        let bytes = u.present(rev)
+        if !h.show(mut u, bytes) { break }
+        // Wait for input, a child, or a half-read escape's deadline; for ever when there is none.
+        let due = u.wait_deadline(0)
+        let ns: i64 = if due == 0 { -1 } else { less(due, std.perf.now_ns()).to_i64() }
+        let sending = d.lsp.out.len() > 0
+        for p in d.procs.view_linear() { if p.raw && p.out.len() > 0 { sending = true } }
+        if sending { ns = 2_000_000 }
+        if d.painter.due(a, now_ms()) is .Some(ms) { let wait = (ms * 1_000_000).to_i64(); if ns < 0 || wait < ns { ns = wait } }
+        if watch.due(now_ms()) is .Some(ms) { let wait = (ms * 1_000_000).to_i64(); if ns < 0 || wait < ns { ns = wait } }
+        let got = ch.wait_host(mut h, d.ep, ns)
+        if got < 0 { break }
+        watch.read(now_ms())
+        if (got & terminal.WAIT_RESIZE) != 0 {
+            let s = h.size()
+            if s.ws_col > 0 && s.ws_row > 0 {
+                u.fit(s.ws_col, s.ws_row)
+                a.handle(.Resize { cols: s.ws_col.to_u64(), rows: s.ws_row.to_u64() }, now_ms())
+                dirty = true
+            }
+        }
+        if (got & terminal.WAIT_INPUT) != 0 || due != 0 {
+            let n = h.read(std.perf.now_ns(), mut buf)
+            if n < 0 { break }
+            u.keys_from_host(h)
+            loop {
+                let e = u.read_event(buf.view_of()[..n.to_u64()])
+                if e is .None { break }
+                if to_input(e, u) is .Some(i) { a.handle(i, now_ms()); dirty = true }
+            }
+        }
+        if d.pump(mut a, now_ms()) { dirty = true }
+    }
+    ch.close()
+    watch.close()
+    let Desk { procs, .. } = d
+    procs.drain_with({ move p => p.close() })
+    let _ = h.close()
+}
+
+fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let given = std.sys.Env.arg(0) ?? "."
+    let full = provide { std.sys.FsSys } { std.path.normalize(std.path.join(std.sys.cwd() ?? "/", given)) }
+    let is_dir = try { std.sys.Fs.stat(full)?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+    let root = if is_dir { full.clone() } else { std.path.parent(full) ?? "/" }
+    provide { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.os.EpollSys, pty.PtySys, Clipboard.System } {
+        edit(root, if is_dir { .None } else { .Some(full) })
+    }
+}
+
+layer Clipboard.System: Clipboard needs { std.sys.Process, std.sys.Env } {
+    fn read_text() -> Option<str> {
+        let argv: Vec<str> = if std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .Some(_) { ["wl-paste", "-n", "-t", "text"] }
+            else if std.sys.Env.var_non_empty("DISPLAY") is .Some(_) { ["xclip", "-o", "-selection", "clipboard"] } else { return .None }
+        let cmd = std.sys.command(argv[0])
+        for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
+        cmd.stderr = .Null
+        cmd.timeout_ns = 500_000_000
+        let out = std.sys.Process.run(cmd) ?? return .None
+        if out.status == (std.sys.Exit.Code { code: 0 }) && out.stdout.len() > 0 { .Some(out.stdout) } else { .None }
+    }
+    fn write_text(text: str) {
+        // One argument has a size limit; the terminal's own clipboard (OSC 52) covers the rest.
+        if text.len() == 0 || text.len() > 100_000 || std.sys.Env.var_non_empty("WAYLAND_DISPLAY") is .None { return }
+        let cmd = std.sys.command("wl-copy")
+        std.sys.arg(mut cmd, "--")
+        std.sys.arg(mut cmd, text)
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+        cmd.timeout_ns = 500_000_000
+        let _: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    }
+}

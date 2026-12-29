@@ -1,0 +1,98 @@
+/// The code, its line numbers and scrollbar.
+namespace potatui
+
+fn App.draw_pane(mut a: App, mut g: terminal.Grid, r: Rect, p: u64) {
+    let t = a.shown[p]
+    if t >= a.tabs.len() {
+        let y = r.y + r.h / 3
+        let help = ["potatui", "", "Click a file to open it", "Right-click anything for a menu", "Ctrl+P    go to a file", "F1        all commands", "Ctrl+N    new file", "Alt+/     all shortcuts", "Alt+,     settings"]
+        for i in 0..help.len() {
+            let s = help[i]
+            let w = s.str_width()
+            let x = r.x + if i == 0 { less(r.w, w) / 2 } else { less(r.w, 31) / 2 }
+            if y + i < r.y + r.h { let _ = text(mut g, x, y + i, less(r.x + r.w, x), s, if i == 0 { bold(a.theme.accent, a.theme.bg) } else { ink(a.theme.muted, a.theme.bg) }) }
+        }
+        return
+    }
+    let gutter = gutter_width(a.tabs[t])
+    if r.w < gutter + 2 { return }
+    let width = r.w - gutter - 1
+    a.zone(r.x, r.y, gutter, r.h, .Number(p))
+    a.zone(r.x + gutter, r.y, width, r.h, .Text(p))
+    a.zone(r.x + r.w - 1, r.y, 1, r.h, .Track(p))
+    let lines = a.tabs[t].rope.line_count()
+    let here = a.tabs[t].line()
+    let sel = a.tabs[t].selection()
+    let top = a.tabs[t].top
+    for k in 0..r.h {
+        let line = top + k
+        if line >= lines { break }
+        let y = r.y + k
+        let on = line == here
+        let bg = if on && sel is .None { a.theme.line } else { a.theme.bg }
+        fill(mut g, Rect { x: r.x, y, w: r.w - 1, h: 1 }, bg)
+        let n = "${line + 1}"
+        if a.tabs[t].numbers { let _ = text(mut g, r.x + gutter - 1 - n.len(), y, n.len(), n, ink(if on { a.theme.active_number } else { a.theme.line_number }, bg)) }
+        a.draw_line(mut g, t, line, r.x + gutter, y, width, bg, sel)
+    }
+    a.draw_track(mut g, r, t, lines)
+    if a.focus == .Editor && p == a.pane && a.palette is .None {
+        let col = a.tabs[t].col()
+        let left = a.tabs[t].left
+        if here >= top && here < top + r.h && col >= left && col - left < width {
+            terminal.set_cursor(mut g, r.x + gutter + col - left, r.y + here - top, true)
+        }
+    }
+}
+
+priv fn App.draw_line(mut a: App, mut g: terminal.Grid, t: u64, line: u64, x: u64, y: u64, width: u64, bg: u32, sel: Option<(u64, u64)>) {
+    let s = a.tabs[t].rope.line_text(line)
+    let start = a.tabs[t].rope.line_start(line)
+    let paints = a.tabs[t].paints(line)
+    let left = a.tabs[t].left
+    let marks: Vec<(u64, u64, u64)> = []
+    for q in a.problems { if q.line == line && q.path == a.tabs[t].path { marks.push((q.col, std.num.max(q.end_col, q.col + 1), q.severity)) } }
+    let finds: Vec<u64> = if a.palette is .Some(p) { if p.kind == .Find && t == a.shown[a.pane] { matches(s, p.query) } else { [] } } else { [] }
+    let span = a.find.len()
+    let i: u64 = 0
+    let col: u64 = 0
+    let k: u64 = 0
+    while i < s.len() && col < left + width {
+        let (end, w) = cluster_step(s, i, col, a.tabs[t].tab)
+        let next = col + w
+        if next > left {
+            while k < paints.len() && paints[k].to <= i { k += 1 }
+            let v = if k < paints.len() && paints[k].from <= i { a.theme.ink(paints[k].capture) } else { Ink { rgb: a.theme.fg } }
+            let back = if sel is .Some(z) { if start + i >= z.0 && start + i < z.1 { a.theme.selection } else { bg } } else { bg }
+            if back == bg { for f in finds { if i >= f && i < f + span { back = a.theme.hover } } }
+            let attr: u16 = 0
+            if v.bold { attr |= ui.tokens.ATTR_BOLD }
+            if v.italic { attr |= ui.tokens.ATTR_ITALIC }
+            let fg = v.rgb
+            for (from, to, severity) in marks {
+                if i >= from && i < to { attr |= ui.tokens.ATTR_UNDERLINE; fg = if severity == 1 { a.theme.error } else { a.theme.warning } }
+            }
+            let st = terminal.style_full(terminal.hex_color(fg), paper(back), terminal.Attr { bits: attr })
+            let c = s.byte(i)
+            if c == '\t' || col < left {
+                for z in std.num.max(col, left)..std.num.min(next, left + width) { let _ = text(mut g, x + z - left, y, 1, " ", st) }
+            } else {
+                let _ = text(mut g, x + col - left, y, left + width - col, if c < 32 || c == 127 { "·" } else { s[i..end] }, st)
+            }
+        }
+        i = end
+        col = next
+    }
+    // A selected line break shows as one selected cell.
+    if sel is .Some(z) { if start + s.len() >= z.0 && start + s.len() < z.1 && col >= left && col < left + width { let _ = text(mut g, x + col - left, y, 1, " ", ink(a.theme.fg, a.theme.selection)) } }
+}
+
+priv fn App.draw_track(mut a: App, mut g: terminal.Grid, r: Rect, t: u64, lines: u64) {
+    let x = r.x + r.w - 1
+    let size = std.num.max(r.h * r.h / std.num.max(lines + r.h, 1), 1)
+    let at = std.num.min(a.tabs[t].top * less(r.h, 1) / std.num.max(less(lines, 1), 1), less(r.h, size))
+    for k in 0..r.h {
+        let on = k >= at && k < at + size && lines > r.h
+        let _ = text(mut g, x, r.y + k, 1, if on { "┃" } else { " " }, ink(if on { a.theme.muted } else { a.theme.border }, a.theme.bg))
+    }
+}

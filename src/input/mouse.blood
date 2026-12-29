@@ -1,0 +1,279 @@
+/// Presses, drags and the wheel.
+namespace potatui
+
+priv const DOUBLE_CLICK_MS: u64 = 400
+
+/// Turns the wheel over the shell: through its output, or in the full-screen program it runs.
+priv fn App.wheel_shell(mut a: App, by: i64, sideways: bool, x: u64, y: u64) {
+    let i = a.shell_at
+    if a.drawer_tab != .Terminal || i >= a.shells.len() { return }
+    let m = a.shells[i].screen.modes()
+    if !(m.mouse_tracking is .None) {
+        let r = a.shell_area()
+        let button: vt.MouseButton = if sideways { if by < 0 { .WheelLeft } else { .WheelRight } } else if by < 0 { .WheelUp } else { .WheelDown }
+        let out = a.shells[i].screen.encode_mouse(vt.MouseEvent { button, col: less(x, r.x), row: less(y, r.y) })
+        a.jobs.push(.TerminalRaw(out.view_of().to_vec()))
+        return
+    }
+    if sideways { return }
+    if m.screen is .Alternate {
+        let out: Vec<u8> = []
+        for _ in 0..by.unsigned_abs() { out.push_bytes(shell_bytes(if by < 0 { terminal.KEY_UP } else { terminal.KEY_DOWN }, 0, m.app_cursor)) }
+        a.jobs.push(.TerminalRaw(out))
+        return
+    }
+    // Up is back into the output, which the screen counts from its end.
+    a.shells[i].screen.scroll(.Delta(-by))
+}
+
+priv fn App.shell_thumb_to(mut a: App, y: u64) {
+    let i = a.shell_at
+    let r = a.shell_area()
+    if i >= a.shells.len() || r.h < 2 { return }
+    let all = a.shells[i].screen.scrollback_len()
+    let from_top = all * std.num.min(less(y, r.y), r.h - 1) / (r.h - 1)
+    a.shells[i].screen.scroll(.Top)
+    a.shells[i].screen.scroll(.Delta(-(from_top.to_i64())))
+}
+
+fn App.mouse(mut a: App, kind: u8, button: u8, x: u64, y: u64, mods: u8, now: u64) needs { std.sys.Fs, Clipboard } {
+    let hit = a.hit(x, y)
+    let step = a.settings.scroll_lines.to_i64()
+    if kind == terminal.MOUSE_MOVE {
+        a.over = hit
+        // One highlighted row, wherever the keys left it.
+        if hit is .MenuRow(i) { if a.menu.clone() is .Some(m) { if !m.items[i].is_line() { a.menu = .Some(ContextMenu { picked: i, ..m }) } } }
+        return
+    }
+    if kind == terminal.MOUSE_PRESS { a.toast = ""; a.press(hit, button, x, y, mods, now) }
+    else if kind == terminal.MOUSE_DRAG { a.over = hit; a.drag_to(hit, x, y) }
+    else if kind == terminal.MOUSE_RELEASE { if a.drag == .Row || a.drag == .Drop { a.release_row(hit, now) } else { a.drag = .None } }
+    else if kind == terminal.MOUSE_SCROLL_UP { a.wheel(hit, -step, false, mods, x, y) }
+    else if kind == terminal.MOUSE_SCROLL_DOWN { a.wheel(hit, step, false, mods, x, y) }
+    else if kind == terminal.MOUSE_SCROLL_LEFT { a.wheel(hit, -step, true, mods, x, y) }
+    else if kind == terminal.MOUSE_SCROLL_RIGHT { a.wheel(hit, step, true, mods, x, y) }
+}
+
+/// The byte under a cell of pane `p`.
+pub fn App.byte_at(a: App, p: u64, x: u64, y: u64) -> u64 {
+    let b: view Buffer = a.tabs[a.shown[p]]
+    let r = a.layout().panes[p]
+    let line = std.num.min(b.top + less(y, r.y), b.rope.line_count() - 1)
+    b.at(line, b.left + less(x, r.x + gutter_width(b)))
+}
+
+pub fn App.press(mut a: App, hit: Hit, button: u8, x: u64, y: u64, mods: u8, now: u64) needs { std.sys.Fs, Clipboard } {
+    a.hover = .None
+    if a.menu is .Some(_) {
+        if hit is .MenuRow(i) { a.choose_menu(i, now); return }
+        // The menu's own border.
+        if hit == .Palette { return }
+        a.menu = .None
+        if button == 0 { return }
+    }
+    if a.palette is .Some(p) {
+        match hit {
+            .FindNext => { a.run("search::SelectNextMatch", now); return }
+            .FindPrevious => { a.run("search::SelectPreviousMatch", now); return }
+            .FindClose => { a.palette = .None; return }
+            .PaletteRow(i) => { a.pick_item(i); a.accept(now); return }
+            .Palette => return
+            // The find bar leaves the rest of the screen in use.
+            _ => { let through = p.kind == .Find; a.palette = .None; if !through { return } }
+        }
+    }
+    if button == 2 {
+        a.open_menu(hit, x, y)
+        return
+    }
+    if button == 1 {
+        if hit is .Tab(t) { a.close_tab(t) }
+        return
+    }
+    match hit {
+        // Below the rows is the project's own folder.
+        .Side => if a.side == .Files { a.focus = .Side; a.tree_at = a.tree.len() }
+        .None | .TabBar | .Palette | .PaletteRow(_) | .MenuRow(_) | .FindNext | .FindPrevious | .FindClose => ()
+        .Menu => a.run("command_palette::Toggle", now)
+        .Tab(t) => { a.shown[a.pane] = t; a.focus = .Editor; a.drag = .Tab(t) }
+        .TabClose(t) => a.close_tab(t)
+        .NewTab => a.run("workspace::NewFile", now)
+        .Keys => a.run("zed::OpenKeymap", now)
+        .Run => a.run("task::Spawn", now)
+        .Quit => a.run("zed::Quit", now)
+        .SideTab(s) => a.show_side(s)
+        .Field => a.focus = .Side
+        // A file opens when the button is let go, because it may be dragged to another folder.
+        .Row(i) => { a.focus = .Side; if a.side == .Files { a.tree_at = i; a.drag = .Row } else { a.pick_row(i) } }
+        .Text(p) => a.press_text(p, x, y, mods, now)
+        .Number(p) => {
+            a.pane = p
+            a.focus = .Editor
+            let at = a.byte_at(p, 0, y)
+            let t = a.shown[p]
+            a.tabs[t].move_to(at, false)
+            a.select_line(t)
+        }
+        .Track(p) => { a.pane = p; a.drag = .Thumb(p); a.thumb_to(p, y) }
+        .SideEdge => a.drag = .SideEdge
+        .DrawerEdge => a.drag = .DrawerEdge
+        .SplitEdge => a.drag = .SplitEdge
+        .DrawerTab(d) => { a.show_drawer(d); a.focus = .Drawer }
+        .DrawerHide => { a.drawer_open = false; a.focus = .Editor }
+        .DrawerSide => a.toggle_beside()
+        .ShellTab(i) => { a.shell_at = i; a.focus = .Drawer }
+        .ShellClose(i) => a.close_shell(i)
+        .NewShell => a.run("workspace::NewTerminal", now)
+        .ShellTrack => { a.focus = .Drawer; a.drag = .ShellThumb; a.shell_thumb_to(y) }
+        .Drawer => { a.focus = .Drawer; a.pick_problem(y) }
+        .LspToggle => a.run("lsp::Toggle", now)
+        .ExtToggle => a.run("extensions::SuspendHost", now)
+        .Install(i) => { let id = a.ext.results[i].id.clone(); a.install(id) }
+        .Uninstall(i) => { let id = a.ext.installed[i].manifest.id.clone(); a.jobs.push(.UninstallExtension(id)) }
+        .ExtInfo(i) => a.show_info(i)
+        .Capability(k) => a.toggle_capability(k)
+    }
+}
+
+priv fn App.press_text(mut a: App, p: u64, x: u64, y: u64, mods: u8, now: u64) {
+    a.pane = p
+    a.focus = .Editor
+    let t = a.shown[p]
+    let at = a.byte_at(p, x, y)
+    a.clicks = if a.click_x == x && a.click_y == y && now < a.click_ms + DOUBLE_CLICK_MS { a.clicks % 3 + 1 } else { 1 }
+    a.click_x = x
+    a.click_y = y
+    a.click_ms = now
+    if (mods & terminal.MOD_CTRL) != 0 {
+        a.tabs[t].move_to(at, false)
+        a.ask_lsp("textDocument/definition", "")
+        return
+    }
+    if a.clicks == 2 {
+        let (from, to) = a.tabs[t].word_at(at)
+        a.tabs[t].select(from, to)
+        a.drag = .Words(from, to)
+    } else if a.clicks == 3 { a.select_line(t) }
+    else {
+        a.tabs[t].move_to(at, (mods & terminal.MOD_SHIFT) != 0)
+        a.drag = .Select(p)
+    }
+}
+
+priv fn App.drag_to(mut a: App, hit: Hit, x: u64, y: u64) {
+    match a.drag {
+        .None => ()
+        .Select(p) => { a.scroll_past(p, y); let at = a.byte_at(p, x, y); a.tabs[a.shown[p]].move_to(at, true) }
+        .Words(from, to) => {
+            let p = a.pane
+            a.scroll_past(p, y)
+            let t = a.shown[p]
+            let (x0, y0) = { let at = a.byte_at(p, x, y); a.tabs[t].word_at(at) }
+            if x0 < from { a.tabs[t].select(to, x0) } else { a.tabs[t].select(from, std.num.max(to, y0)) }
+        }
+        .Thumb(p) => a.thumb_to(p, y)
+        .SideEdge => a.side_w = std.num.clamp(x, 12, std.num.max(less(a.cols, 30), 12))
+        .ShellThumb => a.shell_thumb_to(y)
+        .DrawerEdge => if a.layout().drawer_edge.w > 0 {
+            let left = a.layout().panes[0].x
+            a.drawer_pct = std.num.clamp(less(a.cols, x + 1) * 100 / std.num.max(less(a.cols, left), 1), 10, 90)
+        } else { a.drawer_h = std.num.clamp(less(a.rows, y + 1), 3, std.num.max(less(a.rows, 6), 3)) }
+        .SplitEdge => {
+            let l = a.layout()
+            let left = l.panes[0].x
+            let w = l.panes[0].w + 1 + l.panes[1].w
+            a.split_pct = std.num.clamp(less(x, left) * 100 / std.num.max(w, 1), 10, 90)
+        }
+        .Row | .Drop => a.drag_row(hit)
+        .Tab(from) => if hit is .Tab(to) { if to != from { a.move_tab(from, to); a.drag = .Tab(to) } }
+    }
+}
+
+/// Scrolls a pane while a selection is dragged above or below it.
+priv fn App.scroll_past(mut a: App, p: u64, y: u64) {
+    let r = a.layout().panes[p]
+    let t = a.shown[p]
+    if y <= r.y { a.tabs[t].scroll(-1) } else if y + 1 >= r.y + r.h { a.tabs[t].scroll(1) }
+}
+
+priv fn App.thumb_to(mut a: App, p: u64, y: u64) {
+    let r = a.layout().panes[p]
+    let t = a.shown[p]
+    if t >= a.tabs.len() || r.h < 2 { return }
+    let lines = a.tabs[t].rope.line_count()
+    a.tabs[t].top = less(lines, 1) * std.num.min(less(y, r.y), r.h - 1) / (r.h - 1)
+}
+
+/// Turns the wheel over whatever is under the pointer, focused or not.
+priv fn App.wheel(mut a: App, hit: Hit, by: i64, sideways: bool, mods: u8, x: u64, y: u64) {
+    a.menu = .None
+    a.hover = .None
+    if a.palette is .Some(p) { if p.kind != .Find {
+        let n = p.items.len()
+        let at = if by < 0 { less(p.picked, 1) } else { std.num.min(p.picked + 1, less(n, 1)) }
+        a.pick_item(at)
+        return
+    } }
+    match hit {
+        .Text(p) | .Number(p) | .Track(p) => {
+            let t = a.shown[p]
+            if t >= a.tabs.len() { return }
+            if sideways || (mods & terminal.MOD_SHIFT) != 0 {
+                a.tabs[t].left = if by < 0 { less(a.tabs[t].left, (-by).to_u64()) } else { a.tabs[t].left + by.to_u64() }
+            } else { a.tabs[t].scroll(by) }
+        }
+        .Tab(_) | .TabClose(_) | .TabBar | .NewTab => a.step_tab(by > 0)
+        .Row(_) | .Side | .Install(_) | .Uninstall(_) | .ExtInfo(_) | .Capability(_) | .Field => {
+            let n = a.side_rows()
+            a.side_top = if by < 0 { less(a.side_top, (-by).to_u64()) } else { std.num.min(a.side_top + by.to_u64(), less(n, 1)) }
+        }
+        .Drawer | .ShellTrack => a.wheel_shell(by, sideways, x, y)
+        _ => ()
+    }
+}
+
+/// How many rows the side panel's list has.
+pub fn App.side_rows(a: App) -> u64 {
+    match a.side { .Files => a.tree.len(), .Search => a.found.len(), .Extensions => a.ext_rows().len() }
+}
+
+pub fn App.pick_row(mut a: App, i: u64) needs { std.sys.Fs } {
+    if a.side == .Search {
+        a.show_found(i)
+        return
+    }
+    if a.side != .Files || i >= a.tree.len() { return }
+    a.tree_at = i
+    if a.tree[i].dir { a.toggle_dir(i) } else { let path = a.tree[i].path.clone(); let _ = a.open(path) }
+}
+
+priv fn App.pick_problem(mut a: App, y: u64) needs { std.sys.Fs } {
+    if a.drawer_tab != .Problems { return }
+    let i = less(y, a.layout().drawer.y + 1)
+    if i >= a.problems.len() { return }
+    let path = a.problems[i].path.clone()
+    let (line, col) = (a.problems[i].line, a.problems[i].col)
+    a.jump(path, line, col)
+}
+
+/// Capability hits number each extension's three switches in a row.
+priv fn App.toggle_capability(mut a: App, k: u64) {
+    let i = k / 3
+    if i >= a.ext.installed.len() { return }
+    match k % 3 {
+        0 => a.ext.installed[i].exec = !a.ext.installed[i].exec
+        1 => a.ext.installed[i].download = !a.ext.installed[i].download
+        _ => a.ext.installed[i].npm = !a.ext.installed[i].npm
+    }
+}
+
+/// Opens what the marketplace says about an extension, then its README when that arrives.
+priv fn App.show_info(mut a: App, i: u64) {
+    if i >= a.ext.results.len() { return }
+    let e = a.ext.results[i].clone()
+    let text = "# ${e.name}\n\n${e.about}\n\nid:        ${e.id}\nversion:   ${e.version}\nauthors:   ${e.authors}\nprovides:  ${std.text.join(e.provides, ", ")}\ndownloads: ${e.downloads}\nsource:    ${e.repository}\n"
+    a.tabs.push(Buffer.new("${e.id}.md", text))
+    a.shown[a.pane] = a.tabs.len() - 1
+    a.focus = .Editor
+    a.jobs.push(.ExtensionReadme { id: e.id.clone(), repository: e.repository.clone() })
+}

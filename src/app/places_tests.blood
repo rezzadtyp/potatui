@@ -1,0 +1,100 @@
+namespace potatui
+
+test "navigate: alt-left and alt-right retrace files and long moves" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.key(terminal.KEY_DOWN, 0)
+        r.click_on("README.md")
+        r.key(terminal.KEY_LEFT, terminal.MOD_ALT)
+        let t = r.app.current() ?? 99
+        assert r.app.tabs[t].path == "/p/src/main.rs"
+        assert r.app.tabs[t].line() == 1
+        r.key(terminal.KEY_RIGHT, terminal.MOD_ALT)
+        assert r.app.tabs[r.app.current() ?? 99].path == "/p/README.md"
+        r.key(terminal.KEY_RIGHT, terminal.MOD_ALT)
+        assert r.app.toast.contains("Nowhere")
+        // A new, unnamed tab goes back to the file before it.
+        r.ctrl('n')
+        r.key(terminal.KEY_LEFT, terminal.MOD_ALT)
+        assert r.app.tabs[r.app.current() ?? 99].path == "/p/README.md"
+        // A long move inside one file counts too.
+        r.typing("\n")
+        r.app.tabs[r.app.current() ?? 99].type_text("x\n".repeat(40), r.now, false)
+        r.key(terminal.KEY_HOME, terminal.MOD_CTRL)
+        r.key(terminal.KEY_LEFT, terminal.MOD_ALT)
+        assert r.app.tabs[r.app.current() ?? 99].line() >= 40
+    }
+}
+
+test "navigate: alt and a number shows that tab" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.click_on("README.md")
+        r.key('1', terminal.MOD_ALT)
+        assert r.app.shown[0] == 0
+        r.key('0', terminal.MOD_ALT)
+        assert r.app.shown[0] == 1
+        r.key('7', terminal.MOD_ALT)
+        assert r.app.shown[0] == 1
+        assert r.app.toast == "There is no tab 7"
+    }
+}
+
+test "navigate: f8 goes round the problems of every file" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        for (path, line, col) in [("/p/src/main.rs", 2u64, 4u64), ("/p/README.md", 1, 0), ("/p/src/main.rs", 1, 8)] {
+            r.app.problems.push(Problem { path: path.clone(), line, col, end_col: col + 1, severity: 1, text: "bad $line" })
+        }
+        let seen = ""
+        for _ in 0..4 { r.key(terminal.KEY_F1 + 7, 0); seen.push(r.app.toast); seen.push(" ") }
+        assert seen == "bad 1 bad 2 bad 1 bad 1 "
+        assert r.app.tabs[r.app.current() ?? 99].path == "/p/src/main.rs"
+        r.key(terminal.KEY_F1 + 7, terminal.MOD_SHIFT)
+        assert r.app.tabs[r.app.current() ?? 99].path == "/p/README.md"
+    }
+}
+
+test "navigate: f4 steps through search results" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.query = "needle"
+        r.app.search()
+        r.key(terminal.KEY_F1 + 3, 0)
+        let first = r.app.tabs[r.app.current() ?? 99].path.clone()
+        assert std.text.ascii_lower_str(r.app.tabs[r.app.current() ?? 99].selected_text()) == "needle"
+        r.key(terminal.KEY_F1 + 3, 0)
+        assert r.app.tabs[r.app.current() ?? 99].path != first
+        r.key(terminal.KEY_F1 + 3, terminal.MOD_SHIFT)
+        assert r.app.tabs[r.app.current() ?? 99].path == first
+    }
+}
+
+test "navigate: alt-shift and an arrow focus the area on that side, and leave the shell" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let both = terminal.MOD_ALT | terminal.MOD_SHIFT
+        r.main()
+        r.ctrl('\\')
+        r.app.run("terminal_panel::ToggleFocus", r.now)
+        assert r.app.focus == .Drawer
+        r.key(terminal.KEY_UP, both)
+        assert r.app.focus == .Editor && r.app.pane == 1
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Editor && r.app.pane == 0
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Side
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Side
+        r.key(terminal.KEY_RIGHT, both)
+        assert r.app.focus == .Editor && r.app.pane == 0
+        r.key(terminal.KEY_RIGHT, both)
+        assert r.app.focus == .Editor && r.app.pane == 1
+        r.key(terminal.KEY_DOWN, both)
+        assert r.app.focus == .Drawer
+        assert r.app.keymap.find("f6") is .None
+    }
+}

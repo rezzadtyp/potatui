@@ -1,0 +1,30 @@
+/// The status bar.
+namespace potatui
+
+pub fn memory(kb: u64) -> str { if kb >= 1024 { "${kb / 1024}.${kb % 1024 * 10 / 1024} MB" } else { "$kb KB" } }
+
+fn App.draw_status(mut a: App, mut g: terminal.Grid, r: Rect) {
+    if r.h == 0 { return }
+    let (bar, fg, muted) = (a.theme.bar, a.theme.fg, a.theme.muted)
+    fill(mut g, r, bar)
+    let dirty = a.tabs.find_index({ b => b.is_dirty() }) is .Some(_)
+    let x = r.x + 1
+    if a.branch.len() > 0 { x = text(mut g, x, r.y, r.w, "${a.branch}${if dirty { "*" } else { "" }}  ", ink(a.theme.accent, bar)) }
+    else if dirty { x = text(mut g, x, r.y, r.w, "*  ", ink(a.theme.warning, bar)) }
+    // The right side first, so a long message cannot push it off.
+    let ext = " Ext: ${a.ext.installed.len()} [${if a.ext.suspended { "off" } else { memory(a.ext.host_kb) }}] "
+    let lsp = " LSP: ${a.lsp_status} "
+    let ram = " RSS ${memory(a.rss_kb)} "
+    let w = ext.str_width() + lsp.str_width() + ram.str_width()
+    let limit = less(r.w, w)
+    if limit > x {
+        let e = text(mut g, limit, r.y, w, ram, ink(muted, bar))
+        let e2 = a.button(mut g, e, r.y, w, lsp, .LspToggle, if a.lsp_paused { a.theme.warning } else { fg }, bar)
+        let _ = a.button(mut g, e2, r.y, w, ext, .ExtToggle, if a.ext.suspended { a.theme.warning } else { fg }, bar)
+    }
+    if a.toast.len() > 0 { let _ = text(mut g, x, r.y, less(limit, x), a.toast, ink(a.theme.warning, bar)); return }
+    let .Some(t) = a.current() else { return }
+    let lang = if a.ext.language_for(a.tabs[t].path) is .Some(i) { a.ext.languages[i].name.clone() } else { let l = language_of(a.tabs[t].path); if l.len() == 0 { "Plain Text" } else { l } }
+    let eol = if a.tabs[t].crlf { "CRLF" } else { "LF" }
+    let _ = text(mut g, x, r.y, less(limit, x), "Ln ${a.tabs[t].line() + 1}, Col ${a.tabs[t].col() + 1}  UTF-8  $eol  $lang", ink(muted, bar))
+}

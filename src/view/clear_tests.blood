@@ -1,0 +1,49 @@
+namespace potatui
+
+/// Whether the terminal's own background shows in a cell.
+priv fn Rig.is_clear(r: Rig, x: u64, y: u64) -> bool { terminal.cell_style(r.grid, x, y).bg is .Default }
+
+test "clear: a theme that asks for it leaves the background to the terminal" {
+    let text = "{\"themes\":[{\"name\":\"A\",\"appearance\":\"dark\",\"style\":{\"background.appearance\":\"blurred\",\"editor.background\":\"#16161600\"}},{\"name\":\"B\",\"appearance\":\"dark\",\"style\":{\"background.appearance\":\"opaque\",\"editor.background\":\"#161616\"}}]}"
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.ext.themes.append_move(parse_themes(text)?)
+        r.main()
+        for (name, want) in [("A", true), ("B", false), ("A", true), ("Potatui Dark", false)] {
+            r.app.use_theme(name)
+            r.paint()
+            // The sidebar, the tab bar, the code and the status bar.
+            for (x, y) in [(3u64, 20u64), (75, 0), (70, 20), (60, 29)] { assert r.is_clear(x, y) == want }
+        }
+        // What lies over the code stays solid.
+        r.app.use_theme("A")
+        r.mouse(terminal.MOUSE_PRESS, 2, 60, 10, 0)
+        r.paint()
+        let (x, y) = r.find("Select All")
+        assert !r.is_clear(x, y)
+    }
+}
+
+test "clear: the switch works on any theme, is kept, and colours go on top" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.settings_path = "/p/settings.toml"
+        std.sys.write_text("/p/settings.toml", "# mine\ntheme = \"Potatui Forest\"\n\n[editor]\ntab_size = 2\n\n[colors]\naccent = \"#ff8800\"\nbackground = \"#101010\"\n") ?? ()
+        r.app.load_settings()
+        r.paint()
+        assert !r.is_clear(70, 20)
+        r.app.run("theme::ToggleTransparency", r.now)
+        r.paint()
+        assert r.is_clear(70, 20) && r.app.theme.accent == 0xFF8800
+        let kept = std.sys.Fs.read_text("/p/settings.toml") ?? ""
+        let s = parse_settings(kept)?
+        assert s.bad == [] && s.transparent == .Some(true) && s.tab_size == 2 && kept.contains("# mine")
+        r.app.load_settings()
+        r.paint()
+        assert r.is_clear(70, 20)
+        r.app.run("theme::ToggleTransparency", r.now)
+        r.paint()
+        assert !r.is_clear(70, 20)
+        assert parse_settings(std.sys.Fs.read_text("/p/settings.toml") ?? "")?.transparent == .Some(false)
+    }
+}

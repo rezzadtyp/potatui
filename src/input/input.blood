@@ -1,0 +1,34 @@
+/// Where every event enters the app.
+namespace potatui
+
+/// An event for the app, free of the terminal's encodings.
+pub enum Input {
+    Key { code: u32, mods: u8, key: u32 }
+    Mouse { kind: u8, button: u8, x: u64, y: u64, mods: u8 }
+    Paste(str)
+    Resize { cols: u64, rows: u64 }
+}
+
+/// What is under a cell: the zone drawn last there.
+pub fn App.hit(a: App, x: u64, y: u64) -> Hit {
+    let i = a.zones.len()
+    while i > 0 {
+        i -= 1
+        if a.zones[i].rect.has(x, y) { return a.zones[i].hit }
+    }
+    .None
+}
+
+pub fn App.handle(mut a: App, e: Input, now: u64) needs { std.sys.Fs, Clipboard } {
+    // Once before, for moves that a language server made since the last event.
+    a.track()
+    a.fit_tabs()
+    match e {
+        .Resize { cols, rows } => { a.cols = cols; a.rows = rows; a.reveal_cursor() }
+        .Paste(s) => a.paste(s, now)
+        .Key { code, mods, key } => { a.toast = ""; a.key(code, mods, key, now) }
+        .Mouse { kind, button, x, y, mods } => a.mouse(kind, button, x, y, mods, now)
+    }
+    a.preview()
+    a.track()
+}

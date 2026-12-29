@@ -1,0 +1,95 @@
+/// The rows of the file explorer.
+namespace potatui
+
+pub struct TreeRow { pub path: str, pub name: str, pub depth: u64, pub dir: bool, pub open: bool = false }
+
+/// The entries of `dir`, folders first, without `.git`.
+pub fn tree_level(dir: str, depth: u64) -> Vec<TreeRow> needs { std.sys.Fs } {
+    let list = std.sys.Fs.list(dir) ?? []
+    let out: Vec<TreeRow> = []
+    for e in list {
+        if e.name == ".git" { continue }
+        out.push(TreeRow { path: std.path.join(dir, e.name), name: e.name.clone(), depth, dir: e.kind == .Dir })
+    }
+    out.sort_by { a, b => if a.dir != b.dir { if a.dir { Ordering.Less } else { Ordering.Greater } } else { a.name.cmp(b.name) } }
+    out
+}
+
+pub fn file_name(path: str) -> str {
+    let at = path.rfind("/") ?? return path.clone()
+    path[at + 1..].clone()
+}
+
+pub fn App.relative(a: App, path: str) -> str {
+    if path.starts_with("${a.root}/") { path[a.root.len() + 1..].clone() } else { path.clone() }
+}
+
+pub fn App.toggle_dir(mut a: App, i: u64) needs { std.sys.Fs } {
+    if i >= a.tree.len() || !a.tree[i].dir { return }
+    let depth = a.tree[i].depth
+    if a.tree[i].open {
+        let end = i + 1
+        while end < a.tree.len() && a.tree[end].depth > depth { end += 1 }
+        let tail = a.tree.slice(end, a.tree.len())
+        a.tree.truncate(i + 1)
+        a.tree.append_move(move tail)
+    } else {
+        let kids = tree_level(a.tree[i].path, depth + 1)
+        let tail = a.tree.slice(i + 1, a.tree.len())
+        a.tree.truncate(i + 1)
+        a.tree.append_move(move kids)
+        a.tree.append_move(move tail)
+    }
+    a.tree[i].open = !a.tree[i].open
+}
+
+/// Reads the folders again and opens the ones that were open.
+pub fn App.refresh_tree(mut a: App) needs { std.sys.Fs } {
+    let open: Vec<str> = []
+    for r in a.tree { if r.open { open.push(r.path.clone()) } }
+    let on = if a.tree_at < a.tree.len() { a.tree[a.tree_at].path.clone() } else { "" }
+    let none = a.tree_at >= a.tree.len()
+    a.tree = tree_level(a.root, 0)
+    // A folder before those in it, also after one was moved.
+    open.sort_by { x, y => x.cmp(y) }
+    for p in open { if a.tree.find_index({ r => r.path == p }) is .Some(i) { a.toggle_dir(i) } }
+    // Files that came or went above must not move the choice to another file.
+    a.tree_at = if none { a.tree.len() } else { a.tree.find_index({ r => r.path == on }) ?? std.num.min(a.tree_at, less(a.tree.len(), 1)) }
+    if a.side == .Files { a.side_top = std.num.min(a.side_top, less(a.tree.len(), 1)) }
+}
+
+/// The folders whose changes would show: the open ones in the explorer, and those of open files.
+pub fn App.watch_dirs(a: App) -> Vec<str> {
+    let out: Vec<str> = [a.root.clone()]
+    for r in a.tree { if r.open && !out.contains(r.path) { out.push(r.path.clone()) } }
+    for b in a.tabs {
+        if !b.path.starts_with("/") { continue }
+        let dir = std.path.parent(b.path) ?? continue
+        if !out.contains(dir) { out.push(dir) }
+    }
+    out
+}
+
+/// Opens the folders above the current file and selects it in the explorer.
+pub fn App.reveal(mut a: App) needs { std.sys.Fs } {
+    let .Some(t) = a.current() else { return }
+    let path = a.tabs[t].path.clone()
+    a.side_open = true
+    a.side = .Files
+    a.show_row(path)
+}
+
+/// Opens the folders above `path` and chooses its row.
+pub fn App.show_row(mut a: App, path: str) needs { std.sys.Fs } {
+    let i: u64 = 0
+    while i < a.tree.len() {
+        if a.tree[i].path == path {
+            a.tree_at = i
+            let h = a.layout().side.h
+            if a.side == .Files && (i < a.side_top || i + 3 > a.side_top + h) { a.side_top = less(i, h / 2) }
+            return
+        }
+        if a.tree[i].dir && !a.tree[i].open && path.starts_with("${a.tree[i].path}/") { a.toggle_dir(i) }
+        i += 1
+    }
+}

@@ -1,0 +1,151 @@
+namespace potatui
+
+test "phase 3: search finds text in every file and jumps to it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on(" SEARCH ")
+        r.typing("needle")
+        assert r.app.found.len() == 2 && r.screen().contains("2 results")
+        r.click_on("// a Needle")
+        assert r.app.tabs[0].path == "/p/src/deep/lib.rs" && r.app.tabs[0].selected_text() == "Needle"
+    }
+}
+
+test "find: ctrl-f finds as you type, steps both ways and closes" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.ctrl('f')
+        r.typing("total")
+        assert r.screen().contains("1 of 2")
+        let t = r.app.current() ?? 99
+        assert r.app.tabs[t].selected_text() == "total"
+        assert r.app.tabs[t].line() == 1
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.tabs[t].line() == 2
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.tabs[t].line() == 1
+        r.key(terminal.KEY_UP, 0)
+        assert r.screen().contains("2 of 2")
+        r.click_on(" ↓ ")
+        assert r.screen().contains("1 of 2")
+        r.typing("zz")
+        assert r.screen().contains("No results")
+        r.key(terminal.KEY_BACKSPACE, 0)
+        r.key(terminal.KEY_BACKSPACE, 0)
+        assert r.screen().contains("1 of 2")
+        r.key(terminal.KEY_ESCAPE, 0)
+        assert r.app.palette is .None
+        assert r.app.tabs[t].selected_text() == "total"
+        r.key(terminal.KEY_F1 + 2, 0)
+        assert r.app.tabs[t].line() == 2
+        // Finding never changes the file.
+        assert !r.app.tabs[t].is_dirty()
+    }
+}
+
+test "find: a selection fills the bar and typing replaces it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        let t = r.app.current() ?? 99
+        r.app.tabs[t].select(3, 7)
+        r.ctrl('f')
+        assert r.app.find == "main"
+        r.typing("print")
+        assert r.app.find == "print"
+        assert r.app.tabs[t].selected_text() == "print"
+    }
+}
+
+test "find: a query without capitals ignores case and one with them does not" {
+    assert matches("Ab ab AB", "ab").len() == 3
+    assert matches("Ab ab AB", "Ab").len() == 1
+    assert matches("aaaa", "aa").len() == 2
+    assert matches("abc", "").len() == 0
+}
+
+test "find: ctrl-alt-f searches every file, from the editor, the bar and the shell" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let both = terminal.MOD_CTRL | terminal.MOD_ALT
+        r.key('f', both)
+        r.typing("needle")
+        assert r.app.found.len() == 2
+        r.click_on("README.md:")
+        r.ctrl('f')
+        r.typing("demo")
+        r.key('f', both)
+        assert r.screen().contains("Find in All Files")
+        assert r.app.query == "demo"
+        assert r.app.found.len() == 1
+        // The old text is replaced, not added to.
+        r.typing("fn")
+        assert r.app.query == "fn"
+        r.key(terminal.KEY_ESCAPE, 0)
+        r.app.run("terminal_panel::ToggleFocus", r.now)
+        r.key('f', both)
+        assert r.app.palette is .Some(_)
+        // Leaving without a choice goes back to the shell.
+        r.key(terminal.KEY_ESCAPE, 0)
+        assert r.app.focus == .Drawer
+    }
+}
+
+test "find: the bar is at the top right and never covers the match" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.write_text("/p/long.txt", "line of text\n".repeat(90)) ?? ()
+        let _ = r.app.open("/p/long.txt")
+        for (cols, rows) in [(100u64, 30u64), (60, 13), (80, 9)] {
+            r.app.handle(.Resize { cols, rows }, r.now)
+            r.grid = terminal.new_grid(cols, rows)
+            r.app.run("buffer_search::Deploy", r.now)
+            r.typing("text")
+            for _ in 0..95 {
+                r.key(terminal.KEY_ENTER, 0)
+                let t = r.app.current() ?? 99
+                let pane = r.app.layout().panes[0]
+                let bar = find_box(pane)
+                let line = r.app.tabs[t].line()
+                let y = pane.y + line - r.app.tabs[t].top
+                assert y < pane.y + pane.h
+                assert y < bar.y || y >= bar.y + bar.h || line == 0
+            }
+            r.key(terminal.KEY_ESCAPE, 0)
+        }
+        assert find_box(Rect { x: 27, y: 1, w: 73, h: 28 }) == Rect { x: 44, y: 1, w: 56, h: 1 }
+    }
+}
+
+test "find: the window for all files is centred, opens a result and comes back to it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let both = terminal.MOD_CTRL | terminal.MOD_ALT
+        r.key('f', both)
+        assert !(r.app.side == .Search)
+        r.typing("l")
+        assert r.app.found.len() > 2
+        r.typing("ib")
+        let (x, y) = r.find("Find in All Files")
+        assert x < 10 && y > 3
+        assert r.screen().contains("1 of 1")
+        assert r.screen().contains("src/deep/lib.rs:2")
+        r.key(terminal.KEY_BACKSPACE, 0)
+        r.key(terminal.KEY_BACKSPACE, 0)
+        r.key(terminal.KEY_DOWN, 0)
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.palette is .None
+        assert r.app.focus == .Editor
+        assert r.app.tabs[r.app.current() ?? 99].path == r.app.found[1].path
+        assert r.app.tabs[r.app.current() ?? 99].line() == r.app.found[1].line
+        let t = r.app.current() ?? 99
+        r.app.tabs[t].move_to(0, false)
+        r.key('f', both)
+        assert r.screen().contains("2 of ")
+        r.typing("nothing has this")
+        assert r.screen().contains("No results")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.palette is .None
+    }
+}

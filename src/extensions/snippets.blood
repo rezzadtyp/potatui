@@ -1,0 +1,99 @@
+/// Snippets: reading, finding and expanding them.
+namespace potatui
+
+pub struct Snippet { pub prefix: str, pub body: str, pub about: str, pub scope: str }
+
+/// Snippets in the form VS Code and Zed share.
+pub fn parse_snippets(text: str, scope: str) -> Vec<Snippet> fails { BadExtension } {
+    let doc = try { std.json.decode_value_bytes(json_without_comments(text), 32)? } catch { _ => fail BadExtension { why: "the snippets are not valid JSON" } }
+    let out: Vec<Snippet> = []
+    if doc is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let v = values.get(i)
+            let body = json_lines(v, "body")
+            let about = json_str(v, "description")
+            let .Some(p) = v.get_view("prefix") else { continue }
+            let prefixes: Vec<str> = if p is .List(ps) { [ps.get(k).as_str() ?? "" for k in 0..ps.len()] } else { [p.as_str() ?? ""] }
+            for x in prefixes {
+                if x.len() > 0 { out.push(Snippet { prefix: x.clone(), body: body.clone(), about: about.clone(), scope: scope.clone() }) }
+            }
+        }
+    }
+    out
+}
+
+priv fn json_lines(v: std.json.Value, key: str) -> str {
+    let .Some(b) = v.get_view(key) else { return "" }
+    if b is .List(items) {
+        let lines: Vec<str> = [items.get(i).as_str() ?? "" for i in 0..items.len()]
+        return std.text.join(lines, "\n")
+    }
+    b.as_str() ?? ""
+}
+
+/// The plain text of a snippet body and where its first stop is: `${1:name}` gives `name`.
+pub fn expand_snippet(body: str) -> (str, u64, u64) {
+    let out = ""
+    let i: u64 = 0
+    let best: u64 = 1000
+    let from: u64 = 0
+    let to: u64 = 0
+    let found = false
+    let open: Vec<(u64, u64)> = []
+    while i < body.len() {
+        let c = body.byte(i)
+        if c == '\\' && i + 1 < body.len() && (body.byte(i + 1) == '$' || body.byte(i + 1) == '}' || body.byte(i + 1) == '\\') {
+            out.push_byte(body.byte(i + 1))
+            i += 2
+            continue
+        }
+        if c == '$' && i + 1 < body.len() {
+            let braced = body.byte(i + 1) == '{'
+            let k = if braced { i + 2 } else { i + 1 }
+            let n: u64 = 0
+            let digits = false
+            while k < body.len() && body.byte(k) >= '0' && body.byte(k) <= '9' { n = n * 10 + (body.byte(k) - '0').to_u64(); k += 1; digits = true }
+            if digits {
+                // `$0` is the last stop.
+                let rank = if n == 0 { 999 } else { n }
+                if braced && k < body.len() && body.byte(k) == '|' {
+                    let end = body.find_from("|}", k) ?? body.len() - 2
+                    let first = body[k + 1..std.num.max(end, k + 1)]
+                    let word = first[..first.find(",") ?? first.len()].clone()
+                    if rank < best { best = rank; from = out.len(); to = from + word.len(); found = true }
+                    out.push(word)
+                    i = end + 2
+                    continue
+                }
+                if braced && k < body.len() && body.byte(k) == ':' { open.push((rank, out.len())); i = k + 1; continue }
+                if rank < best { best = rank; from = out.len(); to = from; found = true }
+                i = if braced { k + 1 } else { k }
+                continue
+            }
+        }
+        if c == '}' && open.len() > 0 {
+            let (rank, at) = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            if rank < best { best = rank; from = at; to = out.len(); found = true }
+            i += 1
+            continue
+        }
+        let end = std.text.next_grapheme(body, i)
+        out.push(body[i..end])
+        i = end
+    }
+    if !found { from = out.len(); to = from }
+    (out, from, to)
+}
+
+pub fn Extensions.snippet_for(x: Extensions, path: str, word: str) -> Option<Snippet> {
+    let lang = if x.language_for(path) is .Some(i) { std.text.ascii_lower_str(x.languages[i].name) } else { snippet_scope(language_of(path)) }
+    for s in x.snippets {
+        if s.prefix == word && (s.scope == lang || s.scope == "snippets") { return .Some(s.clone()) }
+    }
+    .None
+}
+
+priv fn snippet_scope(suffix: str) -> str {
+    match suffix { "rs" => "rust", "py" => "python", "js" => "javascript", "ts" => "typescript", "tsx" => "tsx", "sh" => "shell script", _ => suffix.clone() }
+}

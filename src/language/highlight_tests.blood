@@ -1,0 +1,68 @@
+namespace potatui
+
+priv fn capture_at(ps: Vec<Paint>, at: u64) -> str {
+    for p in ps { if at >= p.from && at < p.to { return p.capture.clone() } }
+    ""
+}
+
+test "highlight: the lexer colours without a grammar" {
+    let b = Buffer.new("x.rs", "let a = \"hi\"; // note")
+    let ps = b.lexed(0)
+    assert capture_at(ps, 0) == "keyword" && capture_at(ps, 9) == "string" && capture_at(ps, 17) == "comment"
+}
+
+test "highlight: an edit above recolours the lines below" {
+    let b = Buffer.new("x.rs", "a\nb\nlet c = 1")
+    assert capture_at(b.lexed(2), 0) == "keyword"
+    b.type_text("/* ", 0, false)
+    assert capture_at(b.lexed(2), 0) == "comment"
+}
+
+test "highlight: only lines down to the one drawn are lexed" {
+    let big = ""
+    for _ in 0..5000 { big.push("let x = 1\n") }
+    let b = Buffer.new("x.rs", big)
+    let _ = b.lexed(40)
+    assert b.paint.marks.len() == 1 && b.paint.near.len() == 41
+}
+
+test "highlight: a jump draws at once and is made exact afterwards" {
+    // The last lines are in a comment that opens at the top, which a guess cannot know.
+    let big = "/*\n"
+    for _ in 0..20000 { big.push("let x = 1\r\n") }
+    let b = Buffer.new("x.rs", big)
+    assert capture_at(b.lexed(19990), 0) == "keyword"
+    assert b.paint.guessed && b.paint.marks.len() == 1
+    let changed = false
+    while b.paint.guessed { if b.check_guess(1000) { changed = true } }
+    assert changed && capture_at(b.lexed(19990), 0) == "comment"
+    // Closing the comment makes every line below code again.
+    b.move_to(2, false)
+    b.type_text("*/", 0, false)
+    let _ = b.lexed(19990)
+    while b.paint.guessed { let _ = b.check_guess(1_000_000) }
+    assert capture_at(b.lexed(19990), 0) == "keyword"
+}
+
+priv fn show(ps: Vec<Paint>) -> str { std.text.join([("${p.from}-${p.to}${p.capture}") for p in ps], " ") }
+
+test "highlight: every way to a line gives the same colours" {
+    let text = ""
+    for i in 0..3000 { text.push(if i % 97 == 0 { "/* open\n" } else if i % 97 == 40 { "shut */ let y = 2\n" } else { "let s = \"a\"; // n $i\n" }) }
+    let whole = Buffer.new("x.rs", text)
+    let jumps = Buffer.new("x.rs", text)
+    let want: Vec<str> = []
+    for i in 0..3000u64 { want.push(show(whole.lexed(i))) }
+    for i in 0..600u64 {
+        let line = i * 1231 % 3000
+        let _ = jumps.lexed(line)
+        while jumps.paint.guessed { let _ = jumps.check_guess(1_000_000) }
+        assert show(jumps.lexed(line)) == want[line]
+    }
+}
+
+test "theme: captures fall back to their parents" {
+    let t = Theme.default()
+    assert t.ink("string.escape.more") == t.ink("string")
+    assert t.ink("nope").rgb == t.fg
+}

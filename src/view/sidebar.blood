@@ -1,0 +1,113 @@
+/// The sidebar: explorer, search and extensions.
+namespace potatui
+
+fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let (panel, fg, muted, accent) = (a.theme.panel, a.theme.fg, a.theme.muted, a.theme.accent)
+    fill(mut g, r, panel)
+    a.zone(r.x, r.y, r.w, r.h, .Side)
+    if r.h < 3 { return }
+    let x = r.x
+    for (s, name) in [(Side.Files, " FILES "), (Side.Search, " SEARCH "), (Side.Extensions, " EXT ")] {
+        x = a.button(mut g, x, r.y, less(r.x + r.w, x), name, .SideTab(s), if a.side == s { accent } else { muted }, panel)
+    }
+    let y = r.y + 1
+    if a.side != .Files {
+        let q = if a.side == .Search { a.query.clone() } else { a.ext.query.clone() }
+        let focused = a.focus == .Side
+        let hint = if a.side == .Search { "Search in files" } else { "Search extensions" }
+        fill(mut g, Rect { x: r.x + 1, y, w: less(r.w, 2), h: 1 }, a.theme.hover)
+        let end = if q.len() == 0 && !focused { text(mut g, r.x + 2, y, less(r.w, 4), hint, ink(muted, a.theme.hover)) }
+            else { text(mut g, r.x + 2, y, less(r.w, 4), q, ink(fg, if focused && a.fresh { a.theme.selection } else { a.theme.hover })) }
+        if focused { terminal.set_cursor(mut g, std.num.min(end, r.x + r.w - 1), y, true) }
+        a.zone(r.x + 1, y, less(r.w, 2), 1, .Field)
+        y += 1
+    }
+    let h = r.y + r.h - y
+    match a.side {
+        .Files => { let target: Option<str> = if a.drag == .Drop { a.drop_folder(a.over) } else { .None }; for k in 0..h {
+            let i = a.side_top + k
+            if i >= a.tree.len() { break }
+            let row = a.tree[i].clone()
+            let open_here = if a.current() is .Some(t) { a.tabs[t].path == row.path } else { false }
+            let bg = if target is .Some(d) && d == row.path { a.theme.selection } else if a.over == .Row(i) || (a.focus == .Side && a.tree_at == i) { a.theme.hover } else if open_here { a.theme.line } else { panel }
+            fill(mut g, Rect { x: r.x, y: y + k, w: r.w, h: 1 }, bg)
+            let mark = icon(a.icons, row.path, row.dir, row.open)
+            let tone = if row.dir { accent } else if mark.tone.len() == 0 { muted } else { a.theme.ink(mark.tone).rgb }
+            let at = r.x + 1 + row.depth * 2
+            let e = text(mut g, at, y + k, less(r.x + r.w, at), if mark.glyph.len() == 0 { "" } else { "${mark.glyph} " }, ink(tone, bg))
+            let _ = text(mut g, e, y + k, less(r.x + r.w, e), row.name, ink(if row.dir || open_here { fg } else { mix(fg, panel, 80) }, bg))
+            a.zone(r.x, y + k, r.w, 1, .Row(i))
+        } }
+        .Search => {
+            if a.found.len() > 0 {
+                let _ = text(mut g, r.x + 2, y, less(r.w, 2), "${a.found.len()} results", ink(muted, panel))
+            } else if a.query.len() > 0 { let _ = text(mut g, r.x + 2, y, less(r.w, 2), "No results", ink(muted, panel)) }
+            for k in 0..less(h, 1) / 2 {
+                let i = a.side_top + k
+                if i >= a.found.len() { break }
+                let f = a.found[i].clone()
+                let shown = if a.found_at is .Some(k) { k == i } else { false }
+                let bg = if a.over == .Row(i) || shown { a.theme.hover } else { panel }
+                let row = y + 1 + k * 2
+                fill(mut g, Rect { x: r.x, y: row, w: r.w, h: 2 }, bg)
+                let e = text(mut g, r.x + 1, row, less(r.w, 1), a.relative(f.path), ink(accent, bg))
+                let _ = text(mut g, e, row, less(r.x + r.w, e), ":${f.line + 1}", ink(muted, bg))
+                let _ = text(mut g, r.x + 3, row + 1, less(r.w, 3), f.text, ink(fg, bg))
+                a.zone(r.x, row, r.w, 2, .Row(i))
+            }
+        }
+        .Extensions => a.draw_extensions(mut g, Rect { x: r.x, y, w: r.w, h })
+    }
+}
+
+/// A line of the extensions panel.
+pub enum ExtRow { Heading(str), Have(u64), HaveAbout(u64), Switch(u64), Offer(u64), OfferAbout(u64) }
+
+pub fn App.ext_rows(a: App) -> Vec<ExtRow> {
+    let out: Vec<ExtRow> = []
+    if a.ext.installed.len() > 0 { out.push(.Heading("INSTALLED")) }
+    for i in 0..a.ext.installed.len() {
+        out.push(.Have(i))
+        out.push(.HaveAbout(i))
+        if a.ext.installed[i].has_wasm { for k in 0..3u64 { out.push(.Switch(i * 3 + k)) } }
+    }
+    if a.ext.results.len() > 0 { out.push(.Heading("MARKETPLACE")) }
+    for i in 0..a.ext.results.len() {
+        if a.ext.find(a.ext.results[i].id) is .Some(_) { continue }
+        out.push(.Offer(i))
+        out.push(.OfferAbout(i))
+    }
+    out
+}
+
+priv fn App.draw_extensions(mut a: App, mut g: terminal.Grid, r: Rect) {
+    let (panel, fg, muted, accent) = (a.theme.panel, a.theme.fg, a.theme.muted, a.theme.accent)
+    let rows = a.ext_rows()
+    for k in 0..r.h {
+        let i = a.side_top + k
+        if i >= rows.len() { break }
+        let y = r.y + k
+        match rows[i] {
+            .Heading(s) => { let _ = text(mut g, r.x + 1, y, less(r.w, 1), s, bold(muted, panel)) }
+            .Have(n) => {
+                let m = a.ext.installed[n].manifest.name.clone()
+                let v = a.ext.installed[n].manifest.version.clone()
+                let e = text(mut g, r.x + 1, y, less(r.w, 4), m, bold(fg, panel))
+                let _ = text(mut g, e + 1, y, less(r.x + r.w, e + 4), v, ink(muted, panel))
+                let _ = a.button(mut g, r.x + less(r.w, 3), y, 3, " × ", .Uninstall(n), a.theme.error, panel)
+            }
+            .HaveAbout(n) => { let _ = text(mut g, r.x + 2, y, less(r.w, 2), a.ext.installed[n].manifest.about, ink(muted, panel)) }
+            .Switch(n) => {
+                let x: view Installed = a.ext.installed[n / 3]
+                let (on, name) = match n % 3 { 0 => (x.exec, "process:exec"), 1 => (x.download, "download_file"), _ => (x.npm, "npm:install") }
+                let _ = a.button(mut g, r.x + 2, y, less(r.w, 2), "${if on { "[✓]" } else { "[ ]" }} $name", .Capability(n), if on { a.theme.ok } else { muted }, panel)
+            }
+            .Offer(n) => {
+                let name = a.ext.results[n].name.clone()
+                let _ = a.button(mut g, r.x + 1, y, less(r.w, 7), name, .ExtInfo(n), fg, panel)
+                let _ = a.button(mut g, r.x + less(r.w, 5), y, 5, " Get ", .Install(n), accent, panel)
+            }
+            .OfferAbout(n) => { let _ = text(mut g, r.x + 2, y, less(r.w, 2), a.ext.results[n].about, ink(muted, panel)) }
+        }
+    }
+}

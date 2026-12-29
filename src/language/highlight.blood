@@ -1,0 +1,192 @@
+/// Colours by the built-in lexer.
+namespace potatui
+
+/// A run of a line and the capture it takes its colour from.
+pub struct Paint { pub from: u64, pub to: u64, pub capture: str }
+
+/// Lines from one kept lexer state to the next.
+priv const MARK_EVERY: u64 = 64
+/// How far above the wanted line a guess starts, in marks.
+priv const GUESS_MARKS: u64 = 3
+/// The most text to lex before drawing: a few milliseconds of work.
+priv const MAX_WAIT_BYTES: u64 = 65536
+/// Drawn lines kept before starting again from a mark.
+priv const MAX_NEAR: u64 = 1024
+
+/// What the built-in lexer knows of a file, worked out only as far as something was drawn.
+pub struct Highlighter {
+    /// The state before every `MARK_EVERY`th line, from the first.
+    priv marks: Vec<syntax.Lexer> = []
+    /// The state before each line from `near_from`, for the lines being drawn.
+    priv near: Vec<syntax.Lexer> = []
+    priv near_from: u64 = 0
+    /// `near` started without knowing the lines above it.
+    pub guessed: bool = false
+    priv lang: str = ""
+    /// A grammar's colours, once it has read the file. Edits move them until it has read it again.
+    pub runs: Vec<Run> = []
+    pub captures: Vec<str> = []
+    /// Ranges whose first line is followed by a deeper one.
+    pub deeper: Vec<Run> = []
+    /// The buffer version the grammar last read; 0 when it has read none.
+    pub read: u64 = 0
+}
+
+/// Keeps the grammar's ranges in place across an edit.
+pub fn Highlighter.edited(mut h: Highlighter, at: u64, removed: u64, added: u64) {
+    if h.read == 0 { return }
+    shift(mut h.runs, at, removed, added)
+    shift(mut h.deeper, at, removed, added)
+}
+
+priv fn moved(x: u64, at: u64, removed: u64, added: u64) -> u64 { if x < at { x } else if x < at + removed { at } else { x - removed + added } }
+
+priv fn shift(mut runs: Vec<Run>, at: u64, removed: u64, added: u64) {
+    for i in first_ending(runs, at)..runs.len() {
+        let r = runs[i]
+        // Text typed at the end of a run joins it.
+        runs[i] = Run { from: if r.from < at { r.from } else { moved(r.from, at, removed, added) }, to: if r.to == at && removed == 0 { at + added } else { moved(r.to, at, removed, added) }, capture: r.capture }
+    }
+    runs.retain { r => r.to > r.from }
+}
+
+/// The first of the ordered runs that reaches `at`.
+priv fn first_ending(runs: Vec<Run>, at: u64) -> u64 {
+    let (lo, hi) = (0u64, runs.len())
+    while lo < hi { let mid = (lo + hi) / 2; if runs[mid].to < at { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+
+pub fn Highlighter.forget_from(mut h: Highlighter, line: u64) {
+    h.marks.truncate(line / MARK_EVERY + 1)
+    if line < h.near_from { h.near = [] } else { h.near.truncate(line - h.near_from + 1) }
+}
+
+pub fn language_of(path: str) -> str {
+    if path.ends_with("Makefile") { return "sh" }
+    let dot = path.rfind(".") ?? return ""
+    if path[dot..].contains("/") { return "" }
+    path[dot + 1..].clone()
+}
+
+priv fn tone_capture(t: syntax.Tone) -> str {
+    match t {
+        .Keyword => "keyword"
+        .StringLit => "string"
+        .Comment => "comment"
+        .Number => "number"
+        .Type => "type"
+        .Function => "function"
+        .Property => "property"
+        .Parameter => "variable.parameter"
+        .Variable => "variable"
+        .Constant => "constant"
+        .Operator => "operator"
+        .Punctuation => "punctuation"
+        .Addition => "string"
+        .Deletion => "property"
+        .Info => "function"
+        .Plain | .Space => ""
+    }
+}
+
+/// Lexes on from the last mark to the next one, or returns false at the end of the file.
+priv fn Buffer.mark_next(mut b: Buffer) -> bool {
+    let n = b.paint.marks.len()
+    let line = (n - 1) * MARK_EVERY
+    if line + MARK_EVERY >= b.rope.line_count() { return false }
+    let lx = b.paint.marks[n - 1]
+    // One read for all the lines is much quicker than one for each.
+    let text = b.rope.text(b.rope.line_start(line), b.rope.line_end(line + MARK_EVERY - 1))
+    let spans: Vec<syntax.Span> = []
+    for s in text.split("\n") {
+        spans.truncate(0)
+        syntax.lex_line(mut lx, if s.ends_with("\r") { s[..s.len() - 1] } else { s }, mut spans)
+    }
+    b.paint.marks.push(lx)
+    true
+}
+
+/// Starts the drawn lines again so that they reach `line`: from a mark when one is close, else
+/// from a guess a little above, so that a jump through a large file does not wait for all of it.
+priv fn Buffer.start_near(mut b: Buffer, line: u64) {
+    let want = line / MARK_EVERY
+    let have = std.num.min(want, b.paint.marks.len() - 1)
+    b.paint.guessed = b.rope.line_start(line) - b.rope.line_start(have * MARK_EVERY) > MAX_WAIT_BYTES
+    if b.paint.guessed {
+        let k = std.num.max(less(want, GUESS_MARKS), have)
+        b.paint.near_from = k * MARK_EVERY
+        b.paint.near = [if k == have { b.paint.marks[k] } else { syntax.start(b.paint.lang) }]
+        return
+    }
+    while b.paint.marks.len() <= want && b.mark_next() {}
+    let k = std.num.min(want, b.paint.marks.len() - 1)
+    b.paint.near_from = k * MARK_EVERY
+    b.paint.near = [b.paint.marks[k]]
+}
+
+/// Works towards the exact colours of guessed lines. Returns true when they are to be drawn again.
+pub fn Buffer.check_guess(mut b: Buffer, ns: u64) -> bool {
+    if !b.paint.guessed || b.paint.near.len() == 0 || b.paint.marks.len() == 0 { return false }
+    let t0 = std.perf.now_ns()
+    let want = b.paint.near_from / MARK_EVERY
+    while b.paint.marks.len() <= want {
+        if !b.mark_next() { break }
+        if std.perf.now_ns() - t0 >= ns { return false }
+    }
+    b.paint.guessed = false
+    if want < b.paint.marks.len() && b.paint.marks[want] == b.paint.near[0] { return false }
+    b.paint.near = []
+    true
+}
+
+/// The colours of `line` from the built-in lexer. This needs no grammar and no process.
+pub fn Buffer.lexed(mut b: Buffer, line: u64) -> Vec<Paint> {
+    let lang = language_of(b.path)
+    if b.paint.marks.len() == 0 || b.paint.lang != lang {
+        b.paint.marks = [syntax.start(lang)]
+        b.paint.near = []
+        b.paint.lang = lang
+    }
+    let end = b.paint.near_from + b.paint.near.len()
+    if b.paint.near.len() == 0 || b.paint.near.len() > MAX_NEAR || line < b.paint.near_from || line > end + MARK_EVERY { b.start_near(line) }
+    let spans: Vec<syntax.Span> = []
+    while b.paint.near_from + b.paint.near.len() <= line {
+        let k = b.paint.near.len() - 1
+        let lx = b.paint.near[k]
+        spans.truncate(0)
+        syntax.lex_line(mut lx, b.rope.line_text(b.paint.near_from + k), mut spans)
+        b.paint.near.push(lx)
+    }
+    spans.truncate(0)
+    let lx = b.paint.near[line - b.paint.near_from]
+    syntax.lex_line(mut lx, b.rope.line_text(line), mut spans)
+    let out: Vec<Paint> = []
+    for s in spans {
+        let c = tone_capture(s.tone)
+        if c.len() > 0 { out.push(Paint { from: s.start, to: s.end, capture: c }) }
+    }
+    out
+}
+
+/// The colours of a line. A grammar's answer, when there is one, wins over the lexer's.
+pub fn Buffer.paints(mut b: Buffer, line: u64) -> Vec<Paint> {
+    if b.paint.read == 0 { return b.lexed(line) }
+    let from = b.rope.line_start(line)
+    let to = from + b.rope.line_text(line).len()
+    let out: Vec<Paint> = []
+    for i in first_ending(b.paint.runs, from)..b.paint.runs.len() {
+        let r = b.paint.runs[i]
+        if r.from >= to { break }
+        if r.to <= from { continue }
+        out.push(Paint { from: less(r.from, from), to: std.num.min(r.to, to) - from, capture: b.paint.captures[r.capture.to_u64()].clone() })
+    }
+    out
+}
+
+/// Whether the grammar says the line after the cursor's goes one step deeper.
+pub fn Buffer.opens_block(b: Buffer) -> bool {
+    let line = b.line()
+    for r in b.paint.deeper { if r.from < b.cursor && r.to >= b.cursor && b.rope.line_of(r.from) == line { return true } }
+    false
+}

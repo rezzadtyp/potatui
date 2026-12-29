@@ -1,0 +1,45 @@
+namespace potatui
+
+test "phase 2: explorer folders open and close, and ctrl-b hides it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        assert !r.screen().contains("main.rs")
+        r.click_on("▸ src")
+        r.click_on("▸ deep")
+        assert r.screen().contains("lib.rs")
+        r.click_on("▾ src")
+        assert !r.screen().contains("lib.rs") && r.screen().contains("README.md")
+        r.ctrl('b')
+        assert !r.screen().contains("README.md")
+    }
+}
+
+test "files: changes on disk show in the explorer and in open files" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        let t = r.app.current() ?? 99
+        let at = r.app.tree.find_index({ x => x.name == "README.md" }) ?? 99
+        r.app.tree_at = at
+        std.sys.write_text("/p/AAA.md", "new")?
+        r.app.disk_changed(true, ["/p/AAA.md"], r.now)
+        assert r.screen().contains("AAA.md")
+        assert r.app.tree[r.app.tree_at].name == "README.md"
+        std.sys.Fs.remove("/p/AAA.md")?
+        r.app.disk_changed(true, [], r.now)
+        assert !r.screen().contains("AAA.md")
+
+        let path = r.app.tabs[t].path.clone()
+        let old = r.app.tabs[t].text()
+        r.app.tabs[t].move_to(old.len(), false)
+        std.sys.write_text(path, "// é top\n$old")?
+        r.app.disk_changed(false, [path.clone()], r.now)
+        assert r.app.tabs[t].text() == "// é top\n$old" && !r.app.tabs[t].is_dirty()
+        assert r.app.tabs[t].cursor == r.app.tabs[t].rope.len()
+        // Unsaved work is never replaced.
+        r.app.tabs[t].type_text("mine", r.now, false)
+        std.sys.write_text(path, "theirs")?
+        r.app.disk_changed(false, [path.clone()], r.now)
+        assert r.app.tabs[t].text().contains("mine") && r.app.toast.contains("changed on disk")
+    }
+}

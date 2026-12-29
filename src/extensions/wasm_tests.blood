@@ -1,0 +1,46 @@
+namespace potatui
+
+/// What a native build of `fixtures/wasm/check.c` prints.
+priv const NATIVE: [u64; 12] = [10508927356872916221, 10547594040718391983, 2410560488012634041, 11759257148363515499, 1361087756872601575, 7057766741032686517, 13645445960305556080, 15836663663930640150, 4293232499488144961, 9984267947073727176, 1639675920611874256, 14891455982269938017]
+
+test "wasm: twelve kinds of code agree with a native build" {
+    provide { std.sys.Host } {
+        let vm = Vm.load(std.sys.Fs.read("fixtures/wasm/check.wasm")?, 64)?
+        let .Some(f) = vm.export("run") else { return }
+        for k in 0..12u64 {
+            vm.fuel = 50_000_000
+            assert vm.invoke(f, [k]) == .Done
+            assert vm.result() == NATIVE[k]
+        }
+    }
+}
+
+test "wasm: a loop without end is stopped" {
+    // (func (export "f") (loop (br 0)))
+    let vm = Vm.load([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 9, 1, 7, 0, 3, 64, 12, 0, 11, 11], 1)?
+    vm.fuel = 10_000
+    assert vm.invoke(vm.export("f") ?? 99, []) is .Trap(_)
+    assert vm.fuel == 0
+}
+
+test "wasm: damaged modules are refused or trapped, never a crash" (seed: u64) {
+    provide { std.sys.Host } {
+        let good = std.sys.Fs.read("fixtures/wasm/check.wasm")?
+        let r = seed * 7919 + 17
+        for _ in 0..40 {
+            let bad = good.clone()
+            for _ in 0..3 { let at = step(mut r) % bad.len(); bad[at] = step(mut r).to_u8() }
+            try {
+                let vm = Vm.load(bad, 64)?
+                if vm.export("run") is .Some(f) { vm.fuel = 200_000; let _ = vm.invoke(f, [step(mut r) % 12]) }
+            } catch { BadModule { .. } => () }
+        }
+    }
+}
+
+fn step(mut x: u64) -> u64 {
+    x ^= (x & 0x7FFFFFFFFFFF) << 13
+    x ^= x >> 7
+    x ^= (x & 0x7FFFFFFFFFFF) << 17
+    x
+}

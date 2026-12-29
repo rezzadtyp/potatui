@@ -1,0 +1,94 @@
+namespace potatui
+
+priv fn frame(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
+
+/// An app with one open C file and a client whose server has answered `initialize`.
+priv fn started() -> (App, Lsp) needs { std.sys.Fs, Clipboard } {
+    std.sys.Fs.make_dir_all("/p") ?? ()
+    std.sys.write_text("/p/a.c", "int foo;\nint b = foo;\n") ?? ()
+    let a = App.new("/p", 80, 24)
+    let _ = a.open("/p/a.c")
+    let l = Lsp.start(server_for("/p/a.c"), "/p")
+    l.out = []
+    l.feed(mut a, frame("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{}}}"), 0)
+    (move a, move l)
+}
+
+test "lsp: the handshake opens the file" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        let sent = std.text.from_utf8_lossy(l.out)
+        assert sent.contains("\"initialized\"") && sent.contains("didOpen") && sent.contains("file:///p/a.c")
+        assert a.lsp_status == "Idle"
+        l.out = []
+        a.tabs[0].type_text("x", 0, true)
+        l.sync(a)
+        assert std.text.from_utf8_lossy(l.out).contains("didChange")
+    }
+}
+
+test "lsp: a definition moves the cursor, even when the answer comes in pieces" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        a.tabs[0].move_to(17, false)
+        l.request(a, .LspRequest { method: "textDocument/definition", path: "/p/a.c", line: 1, col: 8, extra: "" })
+        let m = frame("{\"id\":2,\"result\":[{\"uri\":\"file:///p/a.c\",\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":7}}}]}")
+        for c in std.bytes.of_str(m) { l.feed(mut a, [c], 0) }
+        assert a.tabs[0].cursor == 4
+    }
+}
+
+test "lsp: diagnostics become problems and replace older ones" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        let d = frame("{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///p/a.c\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":1,\"character\":8},\"end\":{\"line\":1,\"character\":11}},\"severity\":2,\"message\":\"unused\"}]}}")
+        l.feed(mut a, "$d$d", 0)
+        assert a.problems.len() == 1 && a.problems[0].severity == 2 && a.problems[0].end_col == 11
+    }
+}
+
+test "lsp: completion picks and inserts" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        a.tabs[0].move_to(20, false)
+        l.request(a, .LspRequest { method: "textDocument/completion", path: "/p/a.c", line: 1, col: 11, extra: "" })
+        l.feed(mut a, frame("{\"id\":2,\"result\":{\"items\":[{\"label\":\"foobar\"},{\"label\":\"zed\"}]}}"), 0)
+        a.accept(0)
+        assert a.tabs[0].text().contains("int b = foobar;")
+    }
+}
+
+test "lsp: rename edits every place and undoes" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        l.request(a, .LspRequest { method: "textDocument/rename", path: "/p/a.c", line: 0, col: 4, extra: "qux" })
+        assert std.text.from_utf8_lossy(l.out).contains("\"newName\":\"qux\"")
+        l.feed(mut a, frame("{\"id\":2,\"result\":{\"changes\":{\"file:///p/a.c\":[{\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":7}},\"newText\":\"qux\"},{\"range\":{\"start\":{\"line\":1,\"character\":8},\"end\":{\"line\":1,\"character\":11}},\"newText\":\"qux\"}]}}}"), 0)
+        assert a.tabs[0].text() == "int qux;\nint b = qux;\n"
+    }
+}
+
+test "lsp: server requests are answered" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let (a, l) = started()
+        l.out = []
+        l.feed(mut a, frame("{\"id\":7,\"method\":\"workspace/configuration\",\"params\":{\"items\":[{},{}]}}"), 0)
+        assert std.text.from_utf8_lossy(l.out).contains("\"id\":7,\"result\":[null,null]")
+    }
+}
+
+test "lsp: uris round trip" {
+    assert uri_of("/a b/ü.c") == "file:///a%20b/%c3%bc.c" && path_of("file:///a%20b/%C3%BC.c") == "/a b/ü.c"
+}
+
+test "lsp: a rename that leaves other files behind says so and lists them" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/b.c", "extern int foo;\nint food;\n")?
+        let (a, l) = started()
+        l.request(a, .LspRequest { method: "textDocument/rename", path: "/p/a.c", line: 0, col: 4, extra: "qux" })
+        l.feed(mut a, frame("{\"id\":2,\"result\":{\"changes\":{\"file:///p/a.c\":[{\"range\":{\"start\":{\"line\":0,\"character\":4},\"end\":{\"line\":0,\"character\":7}},\"newText\":\"qux\"}]}}}"), 0)
+        assert a.found.len() == 1 && a.found[0].path == "/p/b.c" && a.found[0].line == 0
+        assert a.toast.contains("still say foo") && a.side == .Search
+    }
+}

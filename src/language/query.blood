@@ -1,0 +1,375 @@
+/// Tree-sitter queries (`highlights.scm`, `indents.scm`) over a `Tree`.
+namespace potatui
+
+@derive(Copy, Eq)
+enum Shape { Node, AnyNamed, Any, Group, Either }
+
+struct Pat {
+    shape: Shape
+    kind: u16 = NONE
+    field: u16 = 0
+    captures: Vec<u16> = []
+    /// May be missing: `?` and `*`. Repeats match one item at a time, which finds every capture.
+    maybe: bool = false
+    kids: Vec<u32> = []
+    /// Whether each kid must directly follow the one before it (`.`).
+    tight: Vec<bool> = []
+    tight_end: bool = false
+}
+
+struct Test { op: str, who: u16, words: Vec<str> = [], other: Option<u16> = .None, re: Option<regex.Matcher> = .None }
+
+struct Rule { root: u32, tests: Vec<Test> = [] }
+
+pub struct Query {
+    pats: Vec<Pat> = []
+    rules: Vec<Rule> = []
+    pub captures: Vec<str> = []
+    by_kind: Vec<Vec<u32>> = []
+    any: Vec<u32> = []
+}
+
+priv const NONE: u16 = 0xFFFE
+
+@derive(Copy)
+pub struct Caught { pub capture: u16, pub node: u32, pub rule: u32 = 0 }
+
+struct Scm { t: Vec<u8>, at: u64 = 0, tests: Vec<Test> = [], depth: u64 = 0 }
+
+priv fn Scm.skip(mut s: Scm) {
+    while s.at < s.t.len() {
+        let c = s.t[s.at]
+        if c == ';' { while s.at < s.t.len() && s.t[s.at] != '\n' { s.at += 1 } }
+        else if c <= 32 { s.at += 1 } else { return }
+    }
+}
+
+priv fn Scm.peek(mut s: Scm) -> u8 { s.skip(); if s.at < s.t.len() { s.t[s.at] } else { 0 } }
+
+priv fn Scm.word(mut s: Scm) -> str {
+    let from = s.at
+    while s.at < s.t.len() {
+        let c = s.t[s.at]
+        if c <= 32 || c == '(' || c == ')' || c == '[' || c == ']' || c == '"' || c == ':' || c == ';' { break }
+        if (c == '*' || c == '+' || c == '?' || c == '@') && s.at > from && s.t[from] != '#' { break }
+        s.at += 1
+    }
+    if s.at == from { s.at += 1 }
+    std.text.from_utf8_lossy(s.t.view_of()[from..std.num.min(s.at, s.t.len())])
+}
+
+priv fn Scm.quoted(mut s: Scm) -> str {
+    let out: Vec<u8> = []
+    s.at += 1
+    while s.at < s.t.len() && s.t[s.at] != '"' {
+        let c = s.t[s.at]
+        if c == '\\' && s.at + 1 < s.t.len() {
+            s.at += 1
+            c = match s.t[s.at] { 'n' => '\n', 't' => '\t', 'r' => '\r', '0' => 0, x => x }
+        }
+        out.push(c)
+        s.at += 1
+    }
+    s.at += 1
+    std.text.from_utf8_lossy(out)
+}
+
+/// Reads a query. Patterns that name node types this grammar lacks never match, and the rest work.
+pub fn Query.parse(text: str, g: Grammar) -> Query {
+    let q = Query {}
+    let s = Scm { t: std.bytes.of_str(text) }
+    while s.peek() != 0 {
+        s.tests = []
+        let c = s.peek()
+        if c == ')' || c == ']' { s.at += 1; continue }
+        if q.item(mut s, g) is .Some(root) { q.rules.push(Rule { root, tests: std.mem.take(mut s.tests) }) }
+    }
+    for _ in 0..g.kinds.len() { q.by_kind.push([]) }
+    for i in 0..q.rules.len() {
+        let kinds: Vec<u16> = []
+        if !q.starts(q.rules[i].root, mut kinds) { q.any.push(i.to_u32()); continue }
+        for k in kinds { if k.to_u64() < q.by_kind.len() && !q.by_kind[k.to_u64()].contains(i.to_u32()) { q.by_kind[k.to_u64()].push(i.to_u32()) } }
+    }
+    q
+}
+
+/// The node types a pattern can begin with. False when that is any type.
+priv fn Query.starts(q: Query, p: u32, mut out: Vec<u16>) -> bool {
+    let x: view Pat = q.pats[p.to_u64()]
+    match x.shape {
+        .Node => { out.push(x.kind); true }
+        .Any | .AnyNamed => false
+        .Group => if x.kids.len() == 0 { true } else { q.starts(x.kids[0], mut out) }
+        .Either => { for k in x.kids { if !q.starts(k, mut out) { return false } }; true }
+    }
+}
+
+priv fn Query.capture(mut q: Query, name: str) -> u16 {
+    for i in 0..q.captures.len() { if q.captures[i] == name { return i.to_u16() } }
+    q.captures.push(name.clone())
+    (q.captures.len() - 1).to_u16()
+}
+
+/// One pattern with its field, quantifier and captures. None for a predicate or a stray word.
+priv fn Query.item(mut q: Query, mut s: Scm, g: Grammar) -> Option<u32> {
+    let field: u16 = 0
+    let c = s.peek()
+    if s.depth > 60 { s.at = s.t.len(); return .None }
+    if c != '(' && c != '[' && c != '"' {
+        let w = s.word()
+        if w == "_" { return .Some(q.finish(mut s, Pat { shape: .Any })) }
+        if s.peek() != ':' { return .None }
+        s.at += 1
+        field = NONE
+        for i in 1..g.fields.len() { if g.fields[i] == w { field = i.to_u16() } }
+        let k = q.item(mut s, g)
+        if k is .Some(i) { q.pats[i.to_u64()].field = field }
+        return k
+    }
+    if c == '"' { let w = s.quoted(); return .Some(q.finish(mut s, Pat { shape: .Node, kind: g.kind(w, false) ?? NONE })) }
+    s.at += 1
+    s.depth += 1
+    let p = Pat { shape: if c == '[' { .Either } else { .Group } }
+    let close: u8 = if c == '[' { ']' } else { ')' }
+    if c == '(' {
+        let n = s.peek()
+        if n == '#' { s.depth -= 1; q.predicate(mut s); return .None }
+        if n != '(' && n != '[' && n != '"' && n != '.' && n != '@' {
+            let mark = s.at
+            let w = s.word()
+            if s.peek() == ':' { s.at = mark } else {
+                if w == "MISSING" { let _ = s.word(); w = "MISSING" }
+                let cut = w.rfind("/") ?? 0
+                let name = if cut > 0 { w[cut + 1..].clone() } else { w.clone() }
+                p.shape = if name == "_" { .AnyNamed } else { .Node }
+                p.kind = g.kind(name, true) ?? NONE
+            }
+        }
+    }
+    let tight = false
+    while s.peek() != close && s.peek() != 0 {
+        let n = s.peek()
+        if n == '.' { s.at += 1; tight = true; continue }
+        // `!field` only narrows a match.
+        if n == '!' { s.at += 1; let _ = s.word(); continue }
+        if n == ')' || n == ']' { break }
+        if q.item(mut s, g) is .Some(k) {
+            // A plain nested group is part of this sequence.
+            let inner = q.pats[k.to_u64()].clone()
+            if inner.shape == .Group && inner.captures.len() == 0 && p.shape != .Either {
+                for j in 0..inner.kids.len() {
+                    if inner.maybe { q.pats[inner.kids[j].to_u64()].maybe = true }
+                    p.kids.push(inner.kids[j])
+                    p.tight.push(inner.tight[j] || (j == 0 && tight))
+                }
+            } else { p.kids.push(k); p.tight.push(tight) }
+            tight = false
+        }
+    }
+    p.tight_end = tight
+    s.at += 1
+    s.depth -= 1
+    .Some(q.finish(mut s, move p))
+}
+
+priv fn Query.finish(mut q: Query, mut s: Scm, move p: Pat) -> u32 {
+    loop {
+        let c = s.peek()
+        if c == '?' || c == '*' { p.maybe = true; s.at += 1 } else if c == '+' { s.at += 1 }
+        else if c == '@' { s.at += 1; let w = s.word(); p.captures.push(q.capture(w)) }
+        else { break }
+    }
+    q.pats.push(p)
+    (q.pats.len() - 1).to_u32()
+}
+
+priv fn Query.predicate(mut q: Query, mut s: Scm) {
+    let op = s.word()
+    let who: Option<u16> = .None
+    let other: Option<u16> = .None
+    let words: Vec<str> = []
+    while s.peek() != ')' && s.peek() != 0 {
+        if s.peek() == '@' {
+            s.at += 1
+            let w = s.word()
+            let id = q.capture(w)
+            if who is .None { who = .Some(id) } else { other = .Some(id) }
+        } else if s.peek() == '"' { words.push(s.quoted()) } else { words.push(s.word()) }
+    }
+    s.at += 1
+    let .Some(id) = who else { return }
+    let t = Test { op: op.clone(), who: id, words, other }
+    if op.ends_with("match?") && t.words.len() > 0 { t.re = try { .Some(regex.Matcher.compile(t.words[0], regex.CompileOptions {})?) } catch { _ => .None } }
+    s.tests.push(t)
+}
+
+// ---- matching ----
+
+/// Every capture in nodes `from..to`, in tree order; for one node, in the query's order.
+pub fn Query.run(q: Query, t: Tree, from: u64, to: u64) -> Vec<Caught> {
+    let out: Vec<Caught> = []
+    for i in from..std.num.min(to, t.nodes.len()) {
+        let k = t.nodes[i].kind.to_u64()
+        if k < q.by_kind.len() { for r in q.by_kind[k] { q.rule(t, r.to_u64(), i.to_u32(), mut out) } }
+        for r in q.any { q.rule(t, r.to_u64(), i.to_u32(), mut out) }
+    }
+    out
+}
+
+priv fn Query.rule(q: Query, t: Tree, r: u64, node: u32, mut out: Vec<Caught>) {
+    let root = q.rules[r].root
+    let p: view Pat = q.pats[root.to_u64()]
+    let work: u64 = 3000
+    let found = if p.shape == .Group {
+        let near: Vec<u32> = []
+        let i = node
+        let up = t.nodes[node.to_u64()].parent
+        while i.to_u64() < t.nodes.len() && near.len() < 200 && (near.len() == 0 || t.nodes[i.to_u64()].parent == up) { near.push(i); i = t.nodes[i.to_u64()].after }
+        q.row(t, root, 0, near, 0, true, mut work)
+    } else { q.at(t, root, node, mut work) }
+    for m in found {
+        let ok = true
+        for x in q.rules[r].tests { if !x.holds(t, m) { ok = false } }
+        if !ok { continue }
+        for h in m { out.push(Caught { capture: h.capture, node: h.node, rule: r.to_u32() }) }
+    }
+}
+
+priv fn Query.at(q: Query, t: Tree, p: u32, node: u32, mut work: u64) -> Vec<Vec<Caught>> {
+    if work == 0 { return [] }
+    work -= 1
+    let x: view Pat = q.pats[p.to_u64()]
+    let n = t.nodes[node.to_u64()]
+    if x.field != 0 && x.field != n.field { return [] }
+    let own: Vec<Caught> = []
+    for c in x.captures { own.push(Caught { capture: c, node }) }
+    let found: Vec<Vec<Caught>> = []
+    match x.shape {
+        .Either => for k in x.kids { for m in q.at(t, k, node, mut work) { found.push(m.clone()) } }
+        .Node => if n.kind != x.kind { return [] }
+        .AnyNamed => if !t.named(n.kind) { return [] }
+        _ => ()
+    }
+    if x.shape != .Either {
+        if x.kids.len() == 0 { return [own] }
+        let kids: Vec<u32> = []
+        let i = node + 1
+        while i < n.after { kids.push(i); i = t.nodes[i.to_u64()].after }
+        found = q.row(t, p, 0, kids, 0, false, mut work)
+    }
+    if own.len() == 0 { return found }
+    [join(own, m) for m in found]
+}
+
+priv fn join(a: Vec<Caught>, b: Vec<Caught>) -> Vec<Caught> { let out = a.clone(); for h in b { out.push(h) }; out }
+
+/// Matches kids `k..` of pattern `p` against `nodes[j..]`. `fixed` holds the first kid to node 0.
+priv fn Query.row(q: Query, t: Tree, p: u32, k: u64, nodes: Vec<u32>, j: u64, fixed: bool, mut work: u64) -> Vec<Vec<Caught>> {
+    let x: view Pat = q.pats[p.to_u64()]
+    if k == x.kids.len() {
+        if x.tight_end { for i in j..nodes.len() { if t.named(t.nodes[nodes[i].to_u64()].kind) { return [] } } }
+        return [[]]
+    }
+    let out: Vec<Vec<Caught>> = []
+    let kid = x.kids[k]
+    for i in j..nodes.len() {
+        if work == 0 || out.len() > 200 { break }
+        let here = q.at(t, kid, nodes[i], mut work)
+        if here.len() > 0 {
+            let rest = q.row(t, p, k + 1, nodes, i + 1, false, mut work)
+            for a in here { for b in rest { out.push(join(a, b)) } }
+        }
+        if fixed || (x.tight[k] && t.named(t.nodes[nodes[i].to_u64()].kind)) { break }
+    }
+    if q.pats[kid.to_u64()].maybe && !fixed { for m in q.row(t, p, k + 1, nodes, j, false, mut work) { out.push(m.clone()) } }
+    out
+}
+
+pub fn Tree.named(t: Tree, kind: u16) -> bool { kind.to_u64() < t.named_kinds.len() && t.named_kinds[kind.to_u64()] }
+
+pub fn Tree.text_of(t: Tree, i: u32) -> str {
+    let n = t.nodes[i.to_u64()]
+    std.text.from_utf8_lossy(t.text.view_of()[n.start.to_u64()..n.end.to_u64()])
+}
+
+priv fn Test.holds(x: Test, t: Tree, m: Vec<Caught>) -> bool {
+    let not = x.op.starts_with("#not-")
+    let any = x.op.starts_with("#any-") && !x.op.starts_with("#any-of")
+    let checked: u64 = 0
+    let passed: u64 = 0
+    for h in m {
+        if h.capture != x.who { continue }
+        let s = t.text_of(h.node)
+        let ok = true
+        if x.op.ends_with("eq?") {
+            if x.other is .Some(o) { for g in m { if g.capture == o { ok = t.text_of(g.node) == s } } }
+            else if x.words.len() > 0 { ok = x.words[0] == s }
+        } else if x.op.ends_with("any-of?") { ok = x.words.contains(s) }
+        else if x.op.ends_with("match?") { ok = if x.re is .Some(re) { regex.is_match(re, s) } else { false } }
+        else { return true }
+        checked += 1
+        if ok != not { passed += 1 }
+    }
+    checked == 0 || passed == checked || (any && passed > 0)
+}
+
+// ---- colours ----
+
+/// A coloured run of the text. Runs are in order and never overlap.
+@derive(Copy, Eq, Show)
+pub struct Run { pub from: u64, pub to: u64, pub capture: u16 }
+
+/// Turns captures into runs. An inner node's colour covers its outer one's, and of the captures
+/// on one node the last in the query wins, as in Zed.
+pub fn Query.runs(q: Query, t: Tree, hits: Vec<Caught>) -> Vec<Run> {
+    let pick: Vec<u16> = Vec.filled(t.nodes.len(), NONE)
+    let by: Vec<u32> = Vec.filled(t.nodes.len(), 0)
+    for h in hits {
+        let name: view str = q.captures[h.capture.to_u64()]
+        if name.starts_with("_") || name == "spell" || name == "nospell" || name == "none" { continue }
+        let k = h.node.to_u64()
+        if h.rule >= by[k] { pick[k] = h.capture; by[k] = h.rule }
+    }
+    let out: Vec<Run> = []
+    // Open nodes: where each ends and its colour.
+    let open: Vec<(u64, u16)> = []
+    let at: u64 = 0
+    for i in 0..pick.len() {
+        if pick[i] == NONE { continue }
+        let n = t.nodes[i]
+        close_to(mut out, mut open, mut at, n.start.to_u64())
+        open.push((n.end.to_u64(), pick[i]))
+        at = n.start.to_u64()
+    }
+    close_to(mut out, mut open, mut at, std.u64.MAX)
+    out
+}
+
+priv fn close_to(mut out: Vec<Run>, mut open: Vec<(u64, u16)>, mut at: u64, to: u64) {
+    while open.len() > 0 {
+        let (end, c) = open[open.len() - 1]
+        let stop = std.num.min(end, to)
+        if stop > at { out.push(Run { from: at, to: stop, capture: c }); at = stop }
+        if end > to { return }
+        open.truncate(open.len() - 1)
+    }
+}
+
+/// The ranges `indents.scm` marks: a line that starts one is followed by a deeper line.
+pub fn Query.indents(q: Query, t: Tree) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let whole = q.captures.find_index({ c => c == "indent" })
+    let .Some(id) = whole else { return out }
+    let first = q.captures.find_index({ c => c == "start" })
+    let last = q.captures.find_index({ c => c == "end" })
+    let range = Run { from: 0, to: 0, capture: 0 }
+    for h in q.run(t, 0, t.nodes.len()) {
+        let n = t.nodes[h.node.to_u64()]
+        let c = h.capture.to_u64()
+        if c == id { if range.to > 0 { out.push(range) }; range = Run { from: n.start.to_u64(), to: n.end.to_u64(), capture: 0 } }
+        else if first is .Some(f) && f == c { range.from = n.end.to_u64() }
+        else if last is .Some(l) && l == c { range.to = n.start.to_u64() }
+    }
+    if range.to > 0 { out.push(range) }
+    out
+}

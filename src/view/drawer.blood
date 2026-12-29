@@ -1,0 +1,91 @@
+/// The bottom panel: terminal, output and problems.
+namespace potatui
+
+fn App.draw_drawer(mut a: App, mut g: terminal.Grid, r: Rect, beside: bool) {
+    let (panel, fg, muted, accent) = (a.theme.panel, a.theme.fg, a.theme.muted, a.theme.accent)
+    fill(mut g, r, panel)
+    let line = if a.over == .DrawerEdge && !beside { accent } else { a.theme.border }
+    for x in r.x..r.x + r.w { let _ = text(mut g, x, r.y, 1, "─", ink(line, panel)) }
+    if !beside { a.zone(r.x, r.y, r.w, 1, .DrawerEdge) }
+    let x = r.x + 1
+    let bad = a.problems.len()
+    for (d, name) in [(DrawerTab.Terminal, " TERMINAL "), (DrawerTab.Output, " OUTPUT "), (DrawerTab.Problems, if bad > 0 { " PROBLEMS $bad " } else { " PROBLEMS " })] {
+        x = a.button(mut g, x, r.y, less(r.x + r.w, x + 4), name, .DrawerTab(d), if a.drawer_tab == d { accent } else { muted }, panel)
+    }
+    let _ = a.button(mut g, r.x + less(r.w, 7), r.y, 3, if beside { " ⬓ " } else { " ◨ " }, .DrawerSide, muted, panel)
+    let _ = a.button(mut g, r.x + less(r.w, 4), r.y, 3, " _ ", .DrawerHide, muted, panel)
+    let body = Rect { x: r.x, y: r.y + 1, w: r.w, h: r.h - 1 }
+    a.zone(body.x, body.y, body.w, body.h, .Drawer)
+    match a.drawer_tab {
+        .Terminal => {
+            if a.shell_tabs_fit(r.w) { a.draw_shell_tabs(mut g, x + 1, r.y, r.x + less(r.w, 7)) } else if r.h > 1 { a.draw_shell_tabs(mut g, r.x + 1, r.y + 1, r.x + r.w) }
+            let area = a.shell_area()
+            a.draw_shell(mut g, area)
+        }
+        .Output => {
+            let from = less(a.output.len(), body.h)
+            for i in from..a.output.len() { let _ = text(mut g, body.x + 1, body.y + i - from, less(body.w, 2), a.output[i], ink(fg, panel)) }
+        }
+        .Problems => {
+            if bad == 0 { let _ = text(mut g, body.x + 1, body.y, less(body.w, 2), "No problems", ink(muted, panel)) }
+            for i in 0..std.num.min(bad, body.h) {
+                let q: view Problem = a.problems[i]
+                let (mark, c) = if q.severity == 1 { ("✖ ", a.theme.error) } else { ("▲ ", a.theme.warning) }
+                let e = text(mut g, body.x + 1, body.y + i, 2, mark, ink(c, panel))
+                let e2 = text(mut g, e, body.y + i, less(body.x + body.w, e), q.text, ink(fg, panel))
+                let _ = text(mut g, e2 + 2, body.y + i, less(body.x + body.w, e2 + 2), "${a.relative(q.path)}:${q.line + 1}", ink(muted, panel))
+            }
+        }
+    }
+}
+
+priv fn packed(c: ui.tokens.PackedColor, other: u32) -> terminal.Color {
+    match vt.Color.from_packed(c) {
+        .Default => paper(other)
+        .Indexed(i) => terminal.Color.Palette(i)
+        .Rgb { r, g, b } => terminal.hex_color((r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32())
+    }
+}
+
+/// A button for each shell, one that closes it, and one for a new shell.
+priv fn App.draw_shell_tabs(mut a: App, mut g: terminal.Grid, from: u64, y: u64, end: u64) {
+    let (panel, muted, accent) = (a.theme.panel, a.theme.muted, a.theme.accent)
+    let x = from
+    for i in 0..a.shells.len() {
+        x = a.button(mut g, x, y, less(end, x + 3), " ${i + 1} ", .ShellTab(i), if i == a.shell_at { accent } else { muted }, panel)
+        x = a.button(mut g, x, y, less(end, x + 3), "× ", .ShellClose(i), muted, panel)
+    }
+    let _ = a.button(mut g, x, y, less(end, x), " + ", .NewShell, accent, panel)
+}
+
+priv fn App.draw_shell(mut a: App, mut g: terminal.Grid, r: Rect) {
+    if a.shell_at >= a.shells.len() { return }
+    if !a.shells[a.shell_at].on {
+        let _ = text(mut g, r.x, r.y, r.w, "Starting a shell...", ink(a.theme.muted, a.theme.panel))
+        return
+    }
+    let full = a.shells[a.shell_at].screen.modes().screen is .Alternate
+    let back = if full { 0 } else { a.shells[a.shell_at].screen.scrollback_len() }
+    if back > 0 && r.h > 0 { a.zone(r.x + r.w, r.y, 1, r.h, .ShellTrack) }
+    let s: view vt.Terminal = a.shells[a.shell_at].screen
+    for y in 0..std.num.min(r.h, s.rows()) {
+        for x in 0..std.num.min(r.w, s.cols()) {
+            let st = s.style_at(y, x)
+            let swap = (st.attrs & ui.tokens.ATTR_REVERSE) != 0
+            // Swapped, the background is the colour of the text, so it must be a real one.
+            let (fg, bg) = (packed(st.fg, a.theme.fg), packed(st.bg, if swap { a.theme.panel & 0xFFFFFF } else { a.theme.panel }))
+            let attr = if (st.attrs & ui.tokens.ATTR_BOLD) != 0 { terminal.ATTR_BOLD } else { terminal.ATTR_NONE }
+            let glyph = s.grapheme_at(y, x)
+            if glyph.len() == 0 { glyph = std.text.from_scalar(std.num.max(s.cell(y, x).codepoint(), 32)) }
+            let _ = text(mut g, r.x + x, r.y + y, 2, glyph, if swap { terminal.style_full(bg, fg, attr) } else { terminal.style_full(fg, bg, attr) })
+        }
+    }
+    let up = if full { 0 } else { s.primary.scroll_offset }
+    if back > 0 {
+        let size = std.num.max(r.h * r.h / (back + r.h), 1)
+        let at = less(back, up) * less(r.h, size) / back
+        for k in at..std.num.min(at + size, r.h) { let _ = text(mut g, r.x + r.w, r.y + k, 1, "┃", ink(if up > 0 { a.theme.accent } else { a.theme.muted }, a.theme.panel)) }
+    }
+    let c = s.cursor()
+    if a.focus == .Drawer && up == 0 && c.visible && c.row < r.h && c.col < r.w && a.palette is .None { terminal.set_cursor(mut g, r.x + c.col, r.y + c.row, true) }
+}

@@ -1,0 +1,205 @@
+/// Which key runs which command.
+namespace potatui
+
+/// Keys the editor handles itself, which a keymap cannot move.
+priv const FIXED: [(str, str, str); 12] = [
+    ("Move", "Word left / right", "ctrl-left / ctrl-right"), ("Move", "Line start / end", "home / end")
+    ("Move", "Page up / down", "pageup / pagedown"), ("Move", "File start / end", "ctrl-home / ctrl-end")
+    ("Move", "Select while moving", "shift + move key"), ("Edit", "Indent or expand snippet", "tab")
+    ("Edit", "Clear selection, leave sidebar", "escape")
+    ("Move", "Terminal: scroll a page", "shift-pageup / shift-pagedown")
+    ("Move", "Terminal: scroll to start / end", "shift-home / shift-end")
+    ("File", "Rename in sidebar", "sidebar: f2"), ("File", "Move in sidebar", "sidebar: m"), ("File", "Delete in sidebar", "sidebar: delete")
+]
+
+priv const GROUPS: [str; 7] = ["Find", "Go to", "Move", "Edit", "File", "View", "Other"]
+
+/// The heading a command is listed under, and its title without that heading.
+priv fn group_of(c: Command) -> (str, str) {
+    for g in ["Edit", "File", "View"] {
+        if c.title.starts_with("$g: ") { return (g.clone(), c.title[g.len() + 2..].clone()) }
+    }
+    if c.title.starts_with("Find ") { return ("Find", c.title.clone()) }
+    let go = c.title.starts_with("Go ") || c.title.starts_with("Focus ")
+    (if go { "Go to" } else { "Other" }, c.title.clone())
+}
+
+/// Every shortcut in use, by group, that has all the words of `query`.
+pub fn Keymap.shortcuts(k: Keymap, query: str) -> Vec<Item> {
+    let all: Vec<Item> = []
+    for c in commands() {
+        let keys = k.keys_for(c.id)
+        if keys.len() == 0 { continue }
+        let (group, label) = group_of(c)
+        all.push(Item { group, label, detail: keys, value: c.id.clone() })
+    }
+    let tabs = k.find("alt-1") ?? ""
+    if tabs == "${TAB_COMMAND}1" { all.push(Item { group: "Go to", label: "Tab 1 to 9", detail: "alt-1 ... alt-9", value: "" }) }
+    for (group, label, keys) in FIXED {
+        let moved = false
+        for key in keys.split(" / ") { if k.find(key) is .Some(_) { moved = true } }
+        if !moved { all.push(Item { group: group.clone(), label: label.clone(), detail: keys.clone(), value: "" }) }
+    }
+    let words = std.text.ascii_lower_str(query)
+    let out: Vec<Item> = []
+    for g in GROUPS {
+        for i in all {
+            if i.group != g { continue }
+            let hay = std.text.ascii_lower_str("$g ${i.label} ${i.detail}")
+            let fits = true
+            for w in words.split(" ") { if !hay.contains(w) { fits = false } }
+            if fits { out.push(i.clone()) }
+        }
+    }
+    out
+}
+
+/// `order` has every key that was ever bound, the latest last; `keys` says to what, if still anything.
+pub struct Keymap { priv keys: Map<str, str>, priv order: Vec<str> = [] }
+
+priv fn Keymap.bind(mut k: Keymap, key: str, id: str) {
+    k.keys.insert(key.clone(), id.clone())
+    k.order.push(key.clone())
+}
+
+pub fn Keymap.default() -> Keymap {
+    let k = Keymap { keys: Map.new<str, str>() }
+    // Before the defaults, because menus show the key bound last and few terminals send ctrl-tab.
+    k.bind("ctrl-tab", "pane::ActivateNextItem")
+    k.bind("ctrl-shift-tab", "pane::ActivatePreviousItem")
+    k.bind("ctrl-shift-z", "editor::Redo")
+    // Few terminals can send ctrl and a comma.
+    k.bind("ctrl-,", "zed::OpenSettings")
+    // Many terminals send ctrl-shift-f as ctrl-f.
+    k.bind("ctrl-shift-f", "pane::DeploySearch")
+    for n in 1..10u64 { k.bind("alt-$n", "$TAB_COMMAND$n") }
+    for c in commands() { if c.key.len() > 0 { k.bind(c.key, c.id) } }
+    // F1 reaches the palette where the terminal cannot tell ctrl-shift-p from ctrl-p.
+    k.bind("f1", "command_palette::Toggle")
+    k
+}
+
+pub fn Keymap.find(k: Keymap, chord: str) -> Option<str> { k.keys.lookup(chord) }
+
+/// The key shown for `id`: the one bound last.
+pub fn Keymap.key_for(k: Keymap, id: str) -> str {
+    let all = k.keys_for(id)
+    let at = all.find(" / ") ?? all.len()
+    all[..at].clone()
+}
+
+/// Gives `key` a command, or none when `id` is empty.
+pub fn Keymap.set(mut k: Keymap, key: str, id: str) {
+    if id.len() > 0 { k.bind(key, id) } else { let _ = k.keys.remove(key) }
+}
+
+/// Every key bound to `id`, the one bound last first.
+pub fn Keymap.keys_for(k: Keymap, id: str) -> str {
+    let out = ""
+    let seen: Vec<str> = []
+    let i = k.order.len()
+    while i > 0 {
+        i -= 1
+        let key = k.order[i].clone()
+        if seen.contains(key) { continue }
+        if (k.keys.lookup(key) ?? "") == id { if out.len() > 0 { out.push(" / ") }; out.push(key) }
+        seen.push(key)
+    }
+    out
+}
+
+/// Adds the bindings of a Zed `keymap.json`. A null action removes a binding.
+pub fn Keymap.merge(mut k: Keymap, text: str) fails { std.json.Bad } {
+    let doc = std.json.decode_value_bytes(json_without_comments(text), 32)?
+    if doc is .List(blocks) {
+        for i in 0..blocks.len() {
+            let .Some(b) = blocks.get(i).get_view("bindings") else { continue }
+            if b is .Object { keys, values } {
+                for j in 0..keys.len() {
+                    match values.get(j) {
+                        .Str(v) => k.bind(keys.get(j).clone(), v.clone())
+                        .Null => { let _ = k.keys.remove(keys.get(j)) }
+                        _ => ()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Zed's settings files allow `//` comments and trailing commas; JSON does not.
+pub fn json_without_comments(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let in_str = false
+    while i < s.len() {
+        let c = s.byte(i)
+        if in_str {
+            out.push(c)
+            if c == '\\' && i + 1 < s.len() { i += 1; out.push(s.byte(i)) } else if c == '"' { in_str = false }
+        } else if c == '/' && i + 1 < s.len() && s.byte(i + 1) == '/' {
+            while i < s.len() && s.byte(i) != '\n' { i += 1 }
+            continue
+        } else if c == ',' {
+            let k = i + 1
+            loop {
+                while k < s.len() && (s.byte(k) == ' ' || s.byte(k) == '\n' || s.byte(k) == '\t' || s.byte(k) == '\r') { k += 1 }
+                if k + 1 < s.len() && s.byte(k) == '/' && s.byte(k + 1) == '/' {
+                    while k < s.len() && s.byte(k) != '\n' { k += 1 }
+                } else { break }
+            }
+            if k < s.len() && s.byte(k) != '}' && s.byte(k) != ']' { out.push(c) }
+        } else {
+            if c == '"' { in_str = true }
+            out.push(c)
+        }
+        i += 1
+    }
+    out
+}
+
+/// A key as people write it (`Ctrl+Shift+P`), in the spelling of `chord_of`.
+pub fn chord_from(text: str) -> str {
+    let s = std.text.ascii_lower_str(text.trim())
+    let (ctrl, alt, shift) = (false, false, false)
+    loop {
+        let n: u64 = if s.starts_with("ctrl-") || s.starts_with("ctrl+") { ctrl = true; 5 }
+            else if s.starts_with("shift-") || s.starts_with("shift+") { shift = true; 6 }
+            else if s.starts_with("alt-") || s.starts_with("alt+") { alt = true; 4 }
+            else { break }
+        s = s[n..].clone()
+    }
+    "${if ctrl { "ctrl-" } else { "" }}${if alt { "alt-" } else { "" }}${if shift { "shift-" } else { "" }}$s"
+}
+
+/// A key event as Zed writes it: `ctrl-shift-p`, `f12`, `enter`.
+pub fn chord_of(code: u32, mods: u8, key: u32) -> str {
+    let c = if key != 0 { key } else { code }
+    let shift = (mods & terminal.MOD_SHIFT) != 0
+    if c >= 'A' && c <= 'Z' { c += 32; shift = true }
+    let s = ""
+    if (mods & terminal.MOD_CTRL) != 0 { s.push("ctrl-") }
+    if (mods & terminal.MOD_ALT) != 0 { s.push("alt-") }
+    if shift { s.push("shift-") }
+    s.push(key_name(c))
+    s
+}
+
+priv fn key_name(c: u32) -> str {
+    if c >= terminal.KEY_F1 && c < terminal.KEY_F1 + 12 { return "f${c - terminal.KEY_F1 + 1}" }
+    if c == terminal.KEY_TAB { "tab" }
+    else if c == terminal.KEY_ENTER { "enter" }
+    else if c == terminal.KEY_ESCAPE { "escape" }
+    else if c == terminal.KEY_BACKSPACE { "backspace" }
+    else if c == terminal.KEY_DELETE { "delete" }
+    else if c == terminal.KEY_LEFT { "left" }
+    else if c == terminal.KEY_RIGHT { "right" }
+    else if c == terminal.KEY_UP { "up" }
+    else if c == terminal.KEY_DOWN { "down" }
+    else if c == terminal.KEY_HOME { "home" }
+    else if c == terminal.KEY_END { "end" }
+    else if c == terminal.KEY_PAGE_UP { "pageup" }
+    else if c == terminal.KEY_PAGE_DOWN { "pagedown" }
+    else if c == ' ' { "space" }
+    else { std.text.from_scalar(c) }
+}

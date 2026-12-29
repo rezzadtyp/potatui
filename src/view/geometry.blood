@@ -1,0 +1,129 @@
+/// Areas of the screen, and what a click in each one means.
+namespace potatui
+
+@derive(Copy, Eq)
+pub struct Rect { pub x: u64 = 0, pub y: u64 = 0, pub w: u64 = 0, pub h: u64 = 0 }
+
+pub fn Rect.has(r: Rect, x: u64, y: u64) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+
+/// `a - b`, or 0 where that would be negative.
+pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// What is under the pointer.
+@derive(Copy, Eq)
+pub enum Hit {
+    None
+    Menu
+    Tab(u64)
+    TabClose(u64)
+    NewTab
+    TabBar
+    Run
+    Quit
+    Keys
+    SideTab(Side)
+    Side
+    Row(u64)
+    Field
+    Text(u64)
+    Number(u64)
+    Track(u64)
+    SideEdge
+    DrawerEdge
+    SplitEdge
+    DrawerTab(DrawerTab)
+    DrawerHide
+    DrawerSide
+    ShellTab(u64)
+    ShellClose(u64)
+    NewShell
+    ShellTrack
+    Drawer
+    MenuRow(u64)
+    Palette
+    PaletteRow(u64)
+    FindNext
+    FindPrevious
+    FindClose
+    LspToggle
+    ExtToggle
+    Install(u64)
+    Uninstall(u64)
+    ExtInfo(u64)
+    Capability(u64)
+}
+
+@derive(Copy, Eq)
+pub enum Side { Files, Extensions, Search }
+
+@derive(Copy, Eq)
+pub enum DrawerTab { Terminal, Output, Problems }
+
+@derive(Copy)
+pub struct Zone { pub rect: Rect, pub hit: Hit }
+
+/// The areas of the screen for one size and state.
+@derive(Copy, Eq)
+pub struct Layout {
+    pub tabs: Rect
+    pub side: Rect
+    pub side_edge: Rect
+    pub panes: [Rect; 2]
+    pub split_edge: Rect
+    pub drawer: Rect
+    /// The divider to the left of a drawer beside the code; empty when the drawer is below.
+    pub drawer_edge: Rect
+    pub status: Rect
+}
+
+pub struct LayoutInput {
+    pub cols: u64
+    pub rows: u64
+    pub side: Option<u64>
+    pub drawer: Option<u64>
+    /// Set to put the drawer beside the code, with this share of the width.
+    pub beside: Option<u64> = .None
+    pub split_pct: Option<u64>
+}
+
+/// The find bar's place: the right of the first row of the pane it searches.
+pub fn find_box(pane: Rect) -> Rect {
+    let w = std.num.min(pane.w, 56)
+    Rect { x: pane.x + pane.w - w, y: pane.y, w, h: std.num.min(pane.h, 1) }
+}
+
+/// The least width for code and terminal side by side. With less, the terminal goes below.
+priv const BESIDE_MIN: u64 = 60
+priv const BESIDE_PART: u64 = 24
+
+pub fn arrange(i: LayoutInput) -> Layout {
+    let body = less(i.rows, 2)
+    let side_w = std.num.min(i.side ?? 0, less(i.cols, 20))
+    let edge: u64 = if side_w > 0 { 1 } else { 0 }
+    let x = side_w + edge
+    let room = less(i.cols, x)
+    let none = Rect {}
+    let beside: Option<u64> = if i.drawer is .Some(_) && room >= BESIDE_MIN && body > 3 { i.beside } else { .None }
+    let drawer_h = if beside is .Some(_) { 0 } else { std.num.min(i.drawer ?? 0, less(body, 3)) }
+    let main_h = body - drawer_h
+    let drawer_w = if beside is .Some(p) { std.num.clamp(room * p / 100, BESIDE_PART, room - BESIDE_PART) } else { 0 }
+    let w = if drawer_w > 0 { room - drawer_w - 1 } else { room }
+    let (a, e, b) = if i.split_pct is .Some(p) && w > 20 {
+        let aw = std.num.clamp(w * p / 100, 8, w - 9)
+        (
+            Rect { x, y: 1, w: aw, h: main_h },
+            Rect { x: x + aw, y: 1, w: 1, h: main_h },
+            Rect { x: x + aw + 1, y: 1, w: w - aw - 1, h: main_h },
+        )
+    } else { (Rect { x, y: 1, w, h: main_h }, none, none) }
+    Layout {
+        tabs: Rect { x: 0, y: 0, w: i.cols, h: std.num.min(i.rows, 1) }
+        side: Rect { x: 0, y: 1, w: side_w, h: main_h }
+        side_edge: Rect { x: side_w, y: 1, w: edge, h: main_h }
+        panes: [a, b]
+        split_edge: e
+        drawer: if drawer_w > 0 { Rect { x: x + w + 1, y: 1, w: drawer_w, h: main_h } } else { Rect { x: 0, y: 1 + main_h, w: i.cols, h: drawer_h } }
+        drawer_edge: if drawer_w > 0 { Rect { x: x + w, y: 1, w: 1, h: main_h } } else { none }
+        status: Rect { x: 0, y: less(i.rows, 1), w: i.cols, h: if i.rows > 1 { 1 } else { 0 } }
+    }
+}

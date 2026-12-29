@@ -1,0 +1,81 @@
+/// What opens at the cursor or the pointer: the palette, menus and hover text.
+namespace potatui
+
+/// Draws a list in a box and returns the area inside its border.
+fn App.panel(a: App, mut g: terminal.Grid, r: Rect) -> Rect {
+    fill(mut g, r, a.theme.popup)
+    terminal.draw_box(mut g, terminal.rect(r.x, r.y, r.w, r.h), .Rounded, ink(a.theme.border, a.theme.popup))
+    Rect { x: r.x + 1, y: r.y + 1, w: less(r.w, 2), h: less(r.h, 2) }
+}
+
+fn App.row(mut a: App, mut g: terminal.Grid, r: Rect, y: u64, item: Item, picked: bool, hit: Hit) {
+    let bg = if picked || a.over == hit { a.theme.selection } else { a.theme.popup }
+    fill(mut g, Rect { x: r.x, y, w: r.w, h: 1 }, bg)
+    let dw = item.detail.str_width()
+    let _ = text(mut g, r.x + 1, y, less(r.w, dw + 3), item.label, ink(a.theme.fg, bg))
+    let _ = text(mut g, r.x + less(r.w, dw + 1), y, dw, item.detail, ink(a.theme.muted, bg))
+    a.zone(r.x, y, r.w, 1, hit)
+}
+
+/// Where the editor's cursor is on the screen.
+priv fn App.cursor_cell(a: App) -> (u64, u64) {
+    let .Some(t) = a.current() else { return (0, 1) }
+    let r = a.layout().panes[a.pane]
+    let b: view Buffer = a.tabs[t]
+    (r.x + gutter_width(b) + less(b.col(), b.left), r.y + less(b.line(), b.top))
+}
+
+fn App.draw_palette(mut a: App, mut g: terminal.Grid) {
+    let .Some(p) = a.palette.clone() else { return }
+    if g.cols < 20 || g.rows < 8 { return }
+    if p.kind == .Find { a.draw_find(mut g, p); return }
+    if p.kind == .Search { a.draw_search(mut g, p); return }
+    if p.kind == .Keys { a.draw_keys(mut g, p); return }
+    let popup = p.kind == .Completions
+    let head: u64 = if popup { 0 } else { 1 }
+    let rows = std.num.min(p.items.len(), if popup { 8 } else { std.num.min(less(g.rows, 8), 14) })
+    let w = std.num.min(if popup { 44 } else { 72 }, g.cols - 4)
+    let h = rows + head + 2
+    let (cx, cy) = a.cursor_cell()
+    let x = if popup { std.num.min(cx, less(g.cols, w)) } else { (g.cols - w) / 2 }
+    let y = if !popup { 2 } else if cy + 1 + h < g.rows { cy + 1 } else { less(cy, h) }
+    let r = a.panel(mut g, Rect { x, y, w, h })
+    a.zone(x, y, w, h, .Palette)
+    if !popup {
+        let label = match p.kind { .Files => "Go to file, > commands, : line", .Commands => "Type a command", .Themes => "Pick a theme", .Icons => "Pick file icons", .Rename => "New name", .DevExtension => "Extension folder", .NewFile | .SaveAs => "File name, or folder/name", .NewFolder => "Folder name", .RenameFile => "New name", .MoveFile => "Move ${file_name(a.about)} to which folder?", .DeleteFile => "This cannot be undone", _ => "" }
+        let end = text(mut g, r.x + 1, r.y, less(r.w, 2), p.query, bold(a.theme.fg, a.theme.popup))
+        if p.query.len() == 0 { let _ = text(mut g, r.x + 1, r.y, less(r.w, 2), label, ink(a.theme.muted, a.theme.popup)) }
+        terminal.set_cursor(mut g, end, r.y, true)
+    }
+    let from = less(p.picked + 1, rows)
+    for k in 0..rows { a.row(mut g, r, r.y + head + k, p.items[from + k], from + k == p.picked, .PaletteRow(from + k)) }
+}
+
+fn App.draw_menu(mut a: App, mut g: terminal.Grid) {
+    let .Some(m) = a.menu.clone() else { return }
+    let w = std.num.min(34, g.cols)
+    let h = std.num.min(m.items.len() + 2, g.rows)
+    let box = Rect { x: std.num.min(m.x, g.cols - w), y: std.num.min(m.y, g.rows - h), w, h }
+    let r = a.panel(mut g, box)
+    a.zone(box.x, box.y, box.w, box.h, .Palette)
+    let from = less(m.picked + 1, r.h)
+    for k in 0..r.h {
+        let i = from + k
+        if !m.items[i].is_line() { a.row(mut g, r, r.y + k, m.items[i], i == m.picked, .MenuRow(i)); continue }
+        for x in r.x..r.x + r.w { let _ = text(mut g, x, r.y + k, 1, "─", ink(a.theme.border, a.theme.popup)) }
+        a.zone(r.x, r.y + k, r.w, 1, .MenuRow(i))
+    }
+}
+
+fn App.draw_hover(a: App, mut g: terminal.Grid) {
+    let .Some(v) = a.hover else { return }
+    if g.cols < 24 || g.rows < 8 { return }
+    let lines = [x.clone() for x in v.text.split("\n")]
+    let w: u64 = 10
+    for s in lines { w = std.num.max(w, s.str_width() + 4) }
+    w = std.num.min(w, g.cols - 4)
+    let h = std.num.min(lines.len(), 8) + 2
+    let (cx, cy) = a.cursor_cell()
+    let r = a.panel(mut g, Rect { x: std.num.min(cx, g.cols - w), y: if cy > h { cy - h } else { std.num.min(cy + 1, less(g.rows, h)) }, w, h })
+    for i in 0..r.h { let _ = text(mut g, r.x + 1, r.y + i, less(r.w, 2), lines[i], ink(a.theme.fg, a.theme.popup)) }
+}

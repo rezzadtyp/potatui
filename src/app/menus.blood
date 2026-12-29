@@ -1,0 +1,181 @@
+/// The right-click menus. Every part of the screen has one.
+namespace potatui
+
+pub struct ContextMenu { pub x: u64, pub y: u64, pub items: Vec<Item>, pub picked: u64 = 0, pub on: Hit = .None }
+
+/// A row that does what a left click on the same place does.
+priv const CLICK: str = "menu::Click"
+
+/// Followed by text, a row that copies it.
+priv const COPY: str = "menu::Copy "
+
+priv const INSTALL: str = "ext install "
+
+pub fn Item.is_line(i: Item) -> bool { i.label.len() == 0 }
+
+/// Adds rows of a label and a command. An empty label is a line between groups.
+fn App.rows(a: App, mut out: Vec<Item>, list: [(str, str)]) {
+    for (label, id) in list {
+        let key = if id == "project_panel::Rename" && a.in_files() { "f2" } else if id == "project_panel::MoveTo" && a.in_files() { "m" }
+            else if id == "project_panel::Delete" && a.in_files() { "delete" } else if id == "project_panel::NewFile" && a.in_files() { a.keymap.key_for("workspace::NewFile") }
+            else { a.keymap.key_for(id) }
+        out.push(Item { label: label.clone(), detail: key, value: id.clone() })
+    }
+}
+
+/// Opens the menu for what is under the pointer.
+pub fn App.open_menu(mut a: App, hit: Hit, x: u64, y: u64) {
+    let out: Vec<Item> = []
+    match hit {
+        .Text(p) | .Number(p) => {
+            a.aim(p, x, y)
+            a.rows(mut out, [
+                ("Cut", "editor::Cut"), ("Copy", "editor::Copy"), ("Paste", "editor::Paste"), ("Select All", "editor::SelectAll"), ("", "")
+                ("Undo", "editor::Undo"), ("Redo", "editor::Redo"), ("", "")
+                ("Find in This File", "buffer_search::Deploy"), ("Go to Definition", "editor::GoToDefinition")
+                ("Rename Symbol", "editor::Rename"), ("Toggle Comment", "editor::ToggleComments"), ("", "")
+                ("Save", "workspace::Save"), ("Reveal in Explorer", "project_panel::RevealInFileManager")
+            ])
+        }
+        .Tab(t) | .TabClose(t) => {
+            a.shown[a.pane] = t
+            a.focus = .Editor
+            a.rows(mut out, [
+                ("Close", "pane::CloseActiveItem"), ("Close Others", "pane::CloseOtherItems")
+                ("Close to the Right", "pane::CloseItemsToTheRight"), ("Close All", "pane::CloseAllItems"), ("", ""), ("Save", "workspace::Save")
+            ])
+            // A blank tab is no file yet.
+            if a.tabs[t].path.starts_with("/") {
+                a.rows(mut out, [
+                    ("Rename File...", "project_panel::Rename"), ("Copy Path", "workspace::CopyPath"), ("Copy Relative Path", "workspace::CopyRelativePath")
+                    ("Reveal in Explorer", "project_panel::RevealInFileManager")
+                ])
+            }
+            a.rows(mut out, [("", ""), ("Split Right", "pane::SplitRight")])
+        }
+        .TabBar | .NewTab => a.rows(mut out, [("New File", "workspace::NewFile"), ("Go to File...", "file_finder::Toggle"), ("", ""), ("Close All", "pane::CloseAllItems")])
+        .Row(i) => if a.side == .Files { a.file_rows(mut out, i) } else if i < a.found.len() {
+            a.rows(mut out, [("Open Result", CLICK)])
+            out.push(Item { label: "Copy Line", detail: "", value: "$COPY${a.found[i].text}" })
+            out.push(Item { label: "Copy Path", detail: "", value: "$COPY${a.found[i].path}" })
+        }
+        .Side => if a.side == .Files { a.file_rows(mut out, a.tree.len()) } else { a.view_rows(mut out) }
+        .Field => {
+            a.focus = .Side
+            a.rows(mut out, [("Paste", "editor::Paste")])
+        }
+        .Install(i) | .ExtInfo(i) => {
+            if hit == .ExtInfo(i) { a.rows(mut out, [("Show Details", CLICK)]) }
+            out.push(Item { label: "Install", detail: "", value: "$INSTALL${a.ext.results[i].id}" })
+        }
+        .Uninstall(_) => a.rows(mut out, [("Uninstall", CLICK)])
+        .Capability(_) => a.rows(mut out, [("Allow or Refuse", CLICK)])
+        .Drawer | .ShellTab(_) | .ShellClose(_) | .NewShell | .ShellTrack | .DrawerTab(_) | .DrawerSide | .DrawerHide => {
+            a.focus = .Drawer
+            if hit is .ShellTab(i) { a.shell_at = i }
+            if hit is .ShellClose(i) { a.shell_at = i }
+            if hit is .DrawerTab(d) { a.show_drawer(d) }
+            a.drawer_rows(mut out, hit, y)
+        }
+        .None => a.rows(mut out, [("New File", "workspace::NewFile"), ("Go to File...", "file_finder::Toggle"), ("Find in All Files...", "pane::DeploySearch"), ("", "")])
+        _ => ()
+    }
+    if out.len() == 0 || hit == .None { a.view_rows(mut out) }
+    a.menu = .Some(ContextMenu { x, y, items: out, on: hit })
+}
+
+priv fn App.file_rows(mut a: App, mut out: Vec<Item>, i: u64) {
+    a.focus = .Side
+    a.tree_at = i
+    if i < a.tree.len() {
+        a.rows(mut out, [(if !a.tree[i].dir { "Open" } else if a.tree[i].open { "Close Folder" } else { "Open Folder" }, CLICK), ("", "")])
+    }
+    a.rows(mut out, [("New File...", "project_panel::NewFile"), ("New Folder...", "project_panel::NewDirectory")])
+    if i < a.tree.len() {
+        a.rows(mut out, [
+            ("", ""), ("Rename...", "project_panel::Rename"), ("Move to Folder...", "project_panel::MoveTo"), ("Delete...", "project_panel::Delete"), ("", "")
+            ("Copy Path", "workspace::CopyPath"), ("Copy Relative Path", "workspace::CopyRelativePath")
+        ])
+    }
+}
+
+priv fn App.drawer_rows(a: App, mut out: Vec<Item>, hit: Hit, y: u64) {
+    match a.drawer_tab {
+        .Terminal => a.rows(mut out, [("Paste", "editor::Paste"), ("", ""), ("New Terminal", "workspace::NewTerminal"), ("Close Terminal", "terminal::Close")])
+        .Output => {
+            if a.output.len() > 0 { out.push(Item { label: "Copy All", detail: "", value: "$COPY${std.text.join(a.output, "\n")}" }) }
+            a.rows(mut out, [("Run Build Task", "task::Spawn")])
+        }
+        .Problems => {
+            let i = less(y, a.layout().drawer.y + 1)
+            if hit == .Drawer && i < a.problems.len() {
+                a.rows(mut out, [("Go to Problem", CLICK)])
+                out.push(Item { label: "Copy Message", detail: "", value: "$COPY${a.problems[i].text}" })
+            } else { a.rows(mut out, [("Go to Next Problem", "editor::GoToDiagnostic")]) }
+        }
+    }
+    a.rows(mut out, [("", ""), (if a.drawer_right { "Move Below the Code" } else { "Move Beside the Code" }, "terminal_panel::ToggleSide"), ("Hide Panel", "workspace::ToggleBottomDock")])
+}
+
+/// What the parts of the screen without a menu of their own offer.
+priv fn App.view_rows(a: App, mut out: Vec<Item>) {
+    a.rows(mut out, [
+        ("Command Palette...", "command_palette::Toggle"), ("", ""), ("Show or Hide Sidebar", "workspace::ToggleLeftDock")
+        ("Show or Hide Terminal", "terminal_panel::ToggleFocus"), ("", ""), ("Color Theme...", "theme_selector::Toggle")
+        ("Transparent Background", "theme::ToggleTransparency")
+        ("File Icons...", "icon_theme_selector::Toggle"), ("Settings", "zed::OpenSettings"), ("Keyboard Shortcuts", "zed::OpenKeymap")
+    ])
+}
+
+/// Focuses a pane for its menu, keeping a selection that was clicked on.
+priv fn App.aim(mut a: App, p: u64, x: u64, y: u64) {
+    a.pane = p
+    a.focus = .Editor
+    let t = a.shown[p]
+    let at = a.byte_at(p, x, y)
+    let inside = if a.tabs[t].selection() is .Some(s) { at >= s.0 && at <= s.1 } else { false }
+    if !inside { a.tabs[t].move_to(at, false) }
+}
+
+/// Does what row `i` of the open menu says. A line between groups leaves the menu open.
+pub fn App.choose_menu(mut a: App, i: u64, now: u64) needs { std.sys.Fs, Clipboard } {
+    let .Some(m) = a.menu.clone() else { return }
+    if i >= m.items.len() || m.items[i].is_line() { return }
+    a.menu = .None
+    let id = m.items[i].value.clone()
+    if id.starts_with(COPY) { a.copy_out(id[COPY.len()..].clone()) }
+    else if id.starts_with(INSTALL) { a.install(id[INSTALL.len()..].clone()) }
+    else if id != CLICK { a.run(id, now) }
+    else if m.on is .Row(k) { a.pick_row(k) }
+    else { a.press(m.on, 0, m.x, m.y, 0, now) }
+}
+
+/// Points the open menu at a row, passing over the lines between groups.
+pub fn App.step_menu(mut a: App, forward: bool) {
+    let .Some(m) = a.menu.clone() else { return }
+    let n = m.items.len()
+    loop {
+        m.picked = (m.picked + if forward { 1 } else { n - 1 }) % n
+        if !m.items[m.picked].is_line() || m.picked == 0 { break }
+    }
+    a.menu = .Some(move m)
+}
+
+pub fn App.copy_out(mut a: App, text: str) needs { Clipboard } {
+    a.clip = text.clone()
+    Clipboard.write_text(text)
+    a.jobs.push(.Osc52(text.clone()))
+    a.say("Copied")
+}
+
+/// Closes tabs from `from` on, but for `keep`. Tabs with unsaved changes stay.
+pub fn App.close_tabs(mut a: App, from: u64, keep: Option<u64>) {
+    let left: u64 = 0
+    let i = a.tabs.len()
+    while i > from {
+        i -= 1
+        if keep is .Some(k) { if k == i { continue } }
+        if a.tabs[i].is_dirty() { left += 1 } else { a.close_tab(i) }
+    }
+    if left > 0 { a.say("Kept $left with unsaved changes") }
+}

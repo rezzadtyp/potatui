@@ -1,0 +1,111 @@
+/// The find bar, and the windows for search and shortcuts.
+namespace potatui
+
+fn App.draw_find(mut a: App, mut g: terminal.Grid, p: Palette) {
+    let pane = a.layout().panes[a.pane]
+    if pane.h == 0 || pane.w < 12 { return }
+    let r = find_box(pane)
+    let bg = a.theme.popup
+    fill(mut g, r, bg)
+    a.zone(r.x, r.y, r.w, r.h, .Palette)
+    let (x, y, w) = (r.x, r.y, r.w)
+    let right = x + w - 9
+    let e = a.button(mut g, right, y, 3, " ↑ ", .FindPrevious, a.theme.accent, bg)
+    let e2 = a.button(mut g, e, y, 3, " ↓ ", .FindNext, a.theme.accent, bg)
+    let _ = a.button(mut g, e2, y, 3, " × ", .FindClose, a.theme.muted, bg)
+    let none = p.query.len() > 0 && a.find_count == 0
+    let count = if p.query.len() == 0 { "" } else if none { "No results" } else { "${a.find_at} of ${a.find_count}" }
+    let at = std.num.max(less(right, count.len() + 1), x)
+    if w > 30 { let _ = text(mut g, at, y, right - at, count, ink(if none { a.theme.warning } else { a.theme.muted }, bg)) } else { at = right }
+    let from = text(mut g, x + 1, y, less(at, x + 1), "Find: ", ink(a.theme.muted, bg))
+    // The end of a long query stays in sight.
+    let room = less(at, from + 1)
+    let shown = p.query.clone()
+    while shown.str_width() > room && shown.len() > 0 { shown = shown[std.text.next_grapheme(shown, 0)..].clone() }
+    let end = text(mut g, from, y, room, shown, ink(a.theme.fg, if a.fresh { a.theme.selection } else { bg }))
+    terminal.set_cursor(mut g, end, y, true)
+}
+
+/// Draws a window in the middle of the screen with a line to type in, and returns the area under it.
+priv fn App.modal(mut a: App, mut g: terminal.Grid, title: str, query: str, empty: str, note: str) -> Rect {
+    let popup = a.theme.popup
+    let w = std.num.min(94, g.cols - 2)
+    let rows = std.num.min(less(g.rows, 7), std.num.clamp(g.rows * 3 / 5, 12, 24))
+    if rows < 2 { return Rect {} }
+    let box = Rect { x: (g.cols - w) / 2, y: less(g.rows, rows + 4) / 2, w, h: rows + 4 }
+    let r = a.panel(mut g, box)
+    a.zone(box.x, box.y, box.w, box.h, .Palette)
+    let _ = text(mut g, box.x + 2, box.y, less(w, 4), " $title ", bold(a.theme.accent, popup))
+    let room = less(r.w, 2)
+    if r.w > query.str_width() + note.len() + 4 {
+        room = less(r.w, note.len() + 3)
+        let _ = text(mut g, r.x + r.w - note.len() - 1, r.y, note.len(), note, ink(a.theme.muted, popup))
+    }
+    let end = text(mut g, r.x + 1, r.y, room, query, bold(a.theme.fg, if a.fresh { a.theme.selection } else { popup }))
+    if query.len() == 0 { let _ = text(mut g, r.x + 1, r.y, room, empty, ink(a.theme.muted, popup)) }
+    terminal.set_cursor(mut g, end, r.y, true)
+    Rect { x: r.x, y: r.y + 2, w: r.w, h: rows }
+}
+
+/// Draws the search of every file: each line found, with the match marked, and where it is.
+fn App.draw_search(mut a: App, mut g: terminal.Grid, p: Palette) {
+    let n = p.items.len()
+    let note = if p.query.len() == 0 { "" } else if n == 0 { "No results" } else { "${p.picked + 1} of $n${if n >= a.settings.max_results { "+" } else { "" }}" }
+    let r = a.modal(mut g, "Find in All Files", p.query, "Type to search every file", note)
+    let from = less(p.picked + 1, r.h)
+    for k in 0..std.num.min(r.h, n) {
+        let i = from + k
+        let item = p.items[i].clone()
+        // The end of a long path says more than its start.
+        while item.detail.str_width() > r.w / 2 { item.detail = item.detail[std.text.next_grapheme(item.detail, 0)..].clone() }
+        let room = less(r.w, item.detail.str_width() + 3)
+        let label = item.label.clone()
+        a.row(mut g, r, r.y + k, item, i == p.picked, .PaletteRow(i))
+        let bg = if i == p.picked || a.over == .PaletteRow(i) { a.theme.selection } else { a.theme.popup }
+        for at in matches(label, p.query) {
+            let x = label[..at].str_width()
+            if x < room { let _ = text(mut g, r.x + 1 + x, r.y + k, room - x, label[at..at + p.query.len()], bold(a.theme.accent, bg)) }
+        }
+    }
+}
+
+enum KeyLine { Gap, Head(str), Key(u64) }
+
+/// Draws the shortcuts under their headings, in two columns where there is room. The list turns
+/// a column at a time to keep the picked one in sight.
+fn App.draw_keys(mut a: App, mut g: terminal.Grid, p: Palette) {
+    let popup = a.theme.popup
+    let r = a.modal(mut g, "Keyboard Shortcuts", p.query, "Type to filter", "enter runs it, escape closes")
+    let rows = r.h
+    if rows < 2 { return }
+    let columns: u64 = if r.w >= 92 { 2 } else { 1 }
+    let lines: Vec<KeyLine> = []
+    let at: u64 = 0
+    for i in 0..p.items.len() {
+        if i == 0 || p.items[i].group != p.items[i - 1].group {
+            if lines.len() % rows != 0 { lines.push(.Gap) }
+            // A heading does not stand alone at the foot of a column.
+            if lines.len() % rows == rows - 1 { lines.push(.Gap) }
+            lines.push(.Head(p.items[i].group.clone()))
+        }
+        if i == p.picked { at = lines.len() }
+        lines.push(.Key(i))
+    }
+    let first = less(at / rows + 1, columns) * rows
+    if lines.len() == 0 { let _ = text(mut g, r.x + 1, r.y, less(r.w, 2), "No shortcut matches", ink(a.theme.muted, popup)) }
+    let cw = r.w / columns
+    for k in 0..rows * columns {
+        if first + k >= lines.len() { break }
+        let (x, y) = (r.x + k / rows * cw, r.y + k % rows)
+        match lines[first + k] {
+            .Gap => ()
+            .Head(s) => { let _ = text(mut g, x + 1, y, cw - 2, s, bold(a.theme.accent, popup)) }
+            .Key(i) => a.row(mut g, Rect { x, y, w: cw - 1, h: 1 }, y, p.items[i], i == p.picked, .PaletteRow(i))
+        }
+    }
+    let pages = (lines.len() + rows - 1) / rows
+    if pages > columns {
+        let s = " up/down for more, ${first / rows + 1}-${std.num.min(first / rows + columns, pages)} of $pages "
+        let _ = text(mut g, r.x + 1, r.y + rows, less(r.w, 2), s, ink(a.theme.muted, popup))
+    }
+}

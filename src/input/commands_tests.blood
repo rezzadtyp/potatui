@@ -1,0 +1,59 @@
+namespace potatui
+
+test "layout: areas cover the screen without overlap" {
+    let l = arrange(LayoutInput { cols: 100, rows: 30, side: .Some(24), drawer: .Some(8), split_pct: .Some(50) })
+    let count: u64 = 0
+    for r in [l.tabs, l.side, l.side_edge, l.panes[0], l.split_edge, l.panes[1], l.drawer, l.status] { count += r.w * r.h }
+    assert count == 3000
+}
+
+test "layout: tiny terminals do not trap" {
+    for cols in 0..40 { for rows in 0..12 {
+        let l = arrange(LayoutInput { cols, rows, side: .Some(24), drawer: .Some(8), split_pct: .Some(50) })
+        assert l.tabs.w == cols
+    } }
+}
+
+test "keys: chords use Zed's spelling" {
+    assert chord_of('p', terminal.MOD_CTRL | terminal.MOD_SHIFT, 'p') == "ctrl-shift-p"
+    assert chord_of(terminal.KEY_F1 + 11, 0, 0) == "f12"
+    assert Keymap.default().find("ctrl-s") is .Some(_)
+}
+
+test "keys: a Zed keymap overrides and removes bindings" {
+    let k = Keymap.default()
+    k.merge("""
+        // mine
+        [{ "context": "Editor", "bindings": { "ctrl-d": "editor::Undo", "ctrl-z": null, }, }]
+        """)?
+    assert (k.find("ctrl-d") ?? "") == "editor::Undo"
+    assert k.find("ctrl-z") is .None
+    assert k.key_for("editor::Undo") == "ctrl-d"
+}
+
+test "shortcuts: the list has every bound command and follows the keymap" {
+    let k = Keymap.default()
+    assert k.key_for("command_palette::Toggle") == "f1"
+    assert k.keys_for("pane::ActivateNextItem") == "ctrl-pagedown / ctrl-tab"
+    let ids = [i.value.clone() for i in k.shortcuts("")]
+    for c in commands() { if c.key.len() > 0 { assert ids.contains(c.id) } }
+    k.merge("""
+        [{ "bindings": { "ctrl-s": null, "alt-s": "workspace::Save", "ctrl-left": "pane::GoBack", "alt-1": null } }]
+        """)?
+    let save = k.shortcuts("file save")
+    assert save.len() == 1
+    assert save[0].detail == "alt-s"
+    assert k.shortcuts("go back")[0].detail == "ctrl-left / alt-left"
+    // Bound to something else now, so no longer listed as what they were.
+    assert k.shortcuts("word left").len() == 0
+    assert k.shortcuts("tab 1 to 9").len() == 0
+}
+
+test "shortcuts: no key is bound twice by default" {
+    let seen: Vec<str> = []
+    for c in commands() {
+        if c.key.len() == 0 { continue }
+        assert !seen.contains(c.key)
+        seen.push(c.key.clone())
+    }
+}

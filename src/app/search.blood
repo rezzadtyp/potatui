@@ -1,0 +1,84 @@
+/// Search in every file.
+namespace potatui
+
+pub struct Found { pub path: str, pub line: u64, pub col: u64, pub text: str }
+
+/// Every file under the root, found once, when first asked for.
+pub fn App.index(mut a: App) needs { std.sys.Fs } {
+    if a.files is .Some(_) { return }
+    let out: Vec<str> = []
+    let dirs: Vec<str> = [a.root.clone()]
+    let k: u64 = 0
+    while k < dirs.len() && out.len() < MAX_FILES {
+        for r in tree_level(dirs[k], 0) {
+            if !r.dir { out.push(r.path.clone()) }
+            else if !a.settings.exclude.contains(r.name) { dirs.push(r.path.clone()) }
+        }
+        k += 1
+    }
+    a.files = .Some(out)
+}
+
+pub const MAX_FILES: u64 = 20000
+
+pub fn App.search(mut a: App) needs { std.sys.Fs } {
+    a.found = []
+    a.found_at = .None
+    a.side_top = 0
+    if a.query.len() == 0 { return }
+    a.index()
+    let files = a.files ?? []
+    let fold = std.text.ascii_lower_str(a.query) == a.query
+    for path in files {
+        if a.found.len() >= a.settings.max_results { break }
+        let text = a.text_of(path) ?? continue
+        let hay = if fold { std.text.ascii_lower_str(text) } else { text.clone() }
+        let from: u64 = 0
+        let line: u64 = 0
+        let start: u64 = 0
+        while a.found.len() < a.settings.max_results {
+            let at = hay.find_from(a.query, from) ?? break
+            for k in from..at { if hay.byte(k) == '\n' { line += 1; start = k + 1 } }
+            let end = text.find_from("\n", at) ?? text.len()
+            a.found.push(Found { path: path.clone(), line, col: at - start, text: text[start..end].trim() })
+            from = end
+        }
+    }
+}
+
+/// The open text of a file, else what is on disk; `None` for large and binary files.
+fn App.text_of(a: App, path: str) -> Option<str> needs { std.sys.Fs } {
+    for b in a.tabs { if b.path == path { return .Some(b.text()) } }
+    let bytes = std.sys.Fs.read(path) ?? return .None
+    if bytes.len() > 1_000_000 { return .None }
+    let text = bytes.to_str() ?? return .None
+    if text.contains("\0") { .None } else { .Some(text) }
+}
+
+fn App.step_found(mut a: App, forward: bool) needs { std.sys.Fs } {
+    let n = a.found.len()
+    if n == 0 { a.say("No search results"); return }
+    let i = if a.found_at is .Some(k) { (k + if forward { 1 } else { n - 1 }) % n } else if forward { 0 } else { n - 1 }
+    a.show_found(i)
+    a.say("Result ${i + 1} of $n")
+}
+
+/// Opens search result `i` with the match selected, and scrolls the list to it.
+pub fn App.show_found(mut a: App, i: u64) needs { std.sys.Fs } {
+    if i >= a.found.len() { return }
+    let path = a.found[i].path.clone()
+    let (line, col) = (a.found[i].line, a.found[i].col)
+    a.found_at = .Some(i)
+    if a.side == .Search {
+        let rows = std.num.max(less(a.layout().side.h, 3) / 2, 1)
+        if i < a.side_top { a.side_top = i } else if i >= a.side_top + rows { a.side_top = i + 1 - rows }
+    }
+    a.jump(path, line, col)
+    let n = a.query.len()
+    if a.current() is .Some(t) { let at = a.tabs[t].cursor; a.tabs[t].select(at, std.num.min(at + n, a.tabs[t].rope.len())) }
+}
+
+priv fn has_zero(b: [u8]) -> bool {
+    for c in b { if c == 0 { return true } }
+    false
+}

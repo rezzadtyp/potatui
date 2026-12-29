@@ -1,0 +1,18 @@
+module 0 27
+ function_definition 0 20
+  'def' 0 3
+  name: identifier 4 5
+  parameters: parameters 5 6
+   '(' 5 6
+   ')' 6 6
+  ':' 6 7
+  ERROR 10 20
+   'return' 10 16
+   integer 17 18
+   '+' 19 20
+  body: block 20 20
+ expression_statement 21 26
+  assignment 21 26
+   left: identifier 21 22
+   '=' 23 24
+   right: integer 25 26

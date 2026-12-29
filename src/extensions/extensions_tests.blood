@@ -1,0 +1,52 @@
+namespace potatui
+
+test "ext: the real Dracula extension loads as a theme" {
+    provide { std.sys.Host } {
+        let x = Extensions {}
+        assert x.load("fixtures/dracula")? == "dracula"
+        assert x.theme_names().contains("Dracula")
+        let t: view Theme = x.themes[0]
+        assert t.bg == 0x282A36 && t.fg == 0xF8F8F2 && t.ink("comment").rgb == 0x6272A4
+    }
+}
+
+test "ext: colours with alpha are laid over the background" {
+    assert parse_color("#ffffff80", 0) == .Some(0x808080)
+    assert parse_color("#12345", 0) is .None && parse_color("red", 0) is .None
+}
+
+test "ext: manifest and language config" {
+    let m = parse_manifest("id = 'toml'\nname = 'TOML'\n[grammars.toml]\nrev = 'x'\n[language_servers.taplo]\nlanguages = ['TOML']\n")?
+    assert m.grammars == ["toml"] && m.servers[0].0 == "taplo" && m.servers[0].1 == ["TOML"]
+    let l = parse_language("name='TOML'\ngrammar='toml'\npath_suffixes=['toml','Cargo.lock']\nline_comments=['# ']\nbrackets=[{start='[',end=']',close=true,newline=true}]\n")?
+    let x = Extensions {}
+    x.languages.push(move l)
+    assert x.language_for("/a/Cargo.lock") is .Some(_) && x.language_for("/a/b.rs") is .None
+    assert x.comment_for("a.toml") == "# " && (x.closer("a.toml", "[") ?? "") == "]" && x.closer("a.toml", "(") is .None
+}
+
+test "ext: a manifest cannot name files outside its folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/x/e")?
+        std.sys.write_text("/x/secret.json", "{\"themes\":[{\"name\":\"Bad\",\"style\":{}}]}")?
+        std.sys.write_text("/x/e/extension.toml", "id='e'\nthemes=['../secret.json']")?
+        let x = Extensions {}
+        let _ = x.load("/x/e")?
+        assert x.themes.len() == 0
+    }
+    assert (try { let _ = parse_manifest("id='../../up'")?; false } catch { BadExtension { .. } => true })
+}
+
+test "ext: snippets expand to their first stop" {
+    let s = parse_snippets("{\"Fn\":{\"prefix\":[\"fn\",\"func\"],\"body\":[\"fn $${1:name}($$2) {\",\"\\t$$0\",\"}\"]}}", "rust")?
+    assert s.len() == 2 && s[1].prefix == "func"
+    let (text, from, to) = expand_snippet(s[0].body)
+    assert text == "fn name() {\n\t\n}" && text[from..to] == "name"
+    let (t2, a, b) = expand_snippet("x$${1|one,two|}$$0")
+    assert t2 == "xone" && t2[a..b] == "one"
+}
+
+test "ext: marketplace answers parse" {
+    let r = parse_registry("{\"data\":[{\"id\":\"a\",\"name\":\"A\",\"version\":\"1\",\"authors\":[\"x\",\"y\"],\"download_count\":7,\"provides\":[\"themes\"]}]}")?
+    assert r[0].id == "a" && r[0].downloads == 7 && r[0].authors == "x, y" && r[0].provides == ["themes"]
+}

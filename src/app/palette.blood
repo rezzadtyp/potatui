@@ -1,0 +1,128 @@
+/// The palette: one list to pick from, for files, commands, themes and questions.
+namespace potatui
+
+@derive(Copy, Eq)
+pub enum PaletteKind { Files, Commands, Line, Themes, Rename, DevExtension, Completions, Keys, Find, Search, Icons, NewFile, NewFolder, SaveAs, RenameFile, MoveFile, DeleteFile }
+
+pub struct Item { pub label: str, pub detail: str, pub value: str, pub group: str = "" }
+
+pub struct Palette {
+    pub kind: PaletteKind
+    pub query: str = ""
+    pub items: Vec<Item> = []
+    pub picked: u64 = 0
+}
+
+pub fn App.show_palette(mut a: App, kind: PaletteKind, query: str) needs { std.sys.Fs } {
+    if kind is .Files { a.index() }
+    a.menu = .None
+    a.hover = .None
+    a.fresh = false
+    a.palette = .Some(Palette { kind, query: query.clone() })
+    a.fill_palette()
+    // The pickers start at what is in use.
+    let now = if kind is .Themes { a.theme.name.clone() } else if kind is .Icons { a.icons.clone() } else { return }
+    let at = if a.palette is .Some(p) { p.items.find_index({ i => i.value == now }) ?? 0 } else { 0 }
+    a.pick_item(at)
+}
+
+/// Ranks the items for the query. `>` in the file finder runs commands and `:` goes to a line,
+/// as in VS Code; this also serves terminals that send ctrl-shift-p as ctrl-p.
+pub fn App.fill_palette(mut a: App) needs { std.sys.Fs } {
+    let .Some(p) = a.palette else { return }
+    let q = p.query.clone()
+    let kind = p.kind
+    if kind is .Files && q.starts_with(">") { kind = .Commands; q = q[1..].trim() }
+    if kind is .Files && q.starts_with(":") { kind = .Line; q = q[1..].trim() }
+    if kind is .Find { a.find = q; a.find_first(); return }
+    if kind is .Search { a.query = q.clone(); a.search() }
+    let all: Vec<Item> = []
+    match kind {
+        .Search => for f in a.found { all.push(Item { label: f.text.clone(), detail: "${a.relative(f.path)}:${f.line + 1}", value: "" }) }
+        .Files => for f in a.files ?? [] { all.push(Item { label: a.relative(f), detail: "", value: f.clone() }) }
+        .Commands => {
+            for c in commands() { all.push(Item { label: c.title.clone(), detail: a.keymap.key_for(c.id), value: c.id.clone() }) }
+            if q.starts_with("ext install ") {
+                let id = q[12..].trim()
+                all = [Item { label: "ext install $id", detail: "Zed marketplace", value: "ext install $id" }]
+                q = ""
+            }
+        }
+        .Line => all.push(Item { label: "Go to line $q", detail: "", value: q.clone() })
+        .Themes => for t in a.ext.theme_names() { all.push(Item { label: t.clone(), detail: "", value: t.clone() }) }
+        .Icons => for n in ICON_SETS { all.push(Item { label: n.clone(), detail: icon_note(n), value: n.clone() }) }
+        .Rename => all.push(Item { label: "Rename to $q", detail: "Enter", value: q.clone() })
+        .DevExtension => all.push(Item { label: "Install from $q", detail: "Enter", value: q.clone() })
+        .Completions => all = p.items.clone()
+        .Keys => all = a.keymap.shortcuts(q)
+        .Find => ()
+        .NewFile | .NewFolder | .SaveAs | .RenameFile | .MoveFile | .DeleteFile => all = a.file_items(kind, q)
+    }
+    let out: Vec<Item> = []
+    if kind is .Files | .Commands | .Themes | .Icons | .MoveFile {
+        let names: Vec<str> = []
+        for i in all { names.push(i.label.clone()) }
+        let m = fuzzy.Matcher.new(.Smart)
+        for r in m.rank_lines(q, names, 100, .Fuzzy) { out.push(all[r.index].clone()) }
+        if q.len() == 0 && !(kind is .Files) { out = move all }
+    } else { out = move all }
+    a.palette = .Some(Palette { kind: p.kind, query: p.query.clone(), items: move out, picked: 0 })
+}
+
+pub fn App.accept(mut a: App, now: u64) needs { std.sys.Fs, Clipboard } {
+    let .Some(p) = a.palette else { return }
+    let at = p.picked
+    let picked = p.items.get_cloned(at)
+    let q = p.query.clone()
+    let kind = p.kind
+    a.palette = .None
+    let .Some(i) = picked else { return }
+    if kind is .Files && q.starts_with(">") { kind = .Commands }
+    if kind is .Files && q.starts_with(":") { kind = .Line }
+    match kind {
+        .Files => { let _ = a.open(i.value); a.reveal_cursor() }
+        .Commands => if i.value.starts_with("ext install ") {
+            a.install(i.value[12..])
+        } else { a.run(i.value, now) }
+        .Line => {
+            let n = std.num.parse_u64(i.value) ?? return
+            let .Some(t) = a.current() else { return }
+            let path = a.tabs[t].path.clone()
+            a.jump(path, less(n, 1), 0)
+        }
+        .Search => a.show_found(at)
+        .Find => ()
+        .Keys => if i.value.len() > 0 { a.run(i.value, now) }
+        .Themes => { a.settings.theme = i.value.clone(); a.restore_look(); a.keep("theme", i.value, now) }
+        .Icons => { a.settings.icons = i.value.clone(); a.restore_look(); a.keep("icons", i.value, now) }
+        .Rename => a.ask_lsp("textDocument/rename", i.value)
+        .DevExtension => a.install_dev(i.value)
+        .NewFile | .NewFolder | .SaveAs | .RenameFile | .MoveFile | .DeleteFile => a.accept_file(kind, i.value, now)
+        .Completions => {
+            let .Some(t) = a.current() else { return }
+            let (from, _) = a.tabs[t].word_before()
+            let to = a.tabs[t].cursor
+            a.tabs[t].replace(from, to, i.value, now, false)
+        }
+    }
+}
+
+/// Changes the text field of the open side panel: `add` to type, else erase one character.
+pub fn App.edit_field(mut a: App, add: Option<str>) needs { std.sys.Fs } {
+    let s = if a.side == .Extensions { a.ext.query.clone() } else { a.query.clone() }
+    if a.fresh { s = ""; a.fresh = false }
+    if add is .Some(t) { s.push(t) } else if s.len() > 0 { s = s[..std.text.prev_grapheme(s, s.len())].clone() }
+    match a.side { .Extensions => a.ext.query = s, .Search => a.query = s, .Files => () }
+    a.field_changed(false)
+}
+
+pub fn App.field_changed(mut a: App, enter: bool) needs { std.sys.Fs } {
+    match a.side {
+        .Search => if enter || a.query.len() >= 3 || a.query.len() == 0 { a.search() }
+        .Extensions => if enter {
+            let q = a.ext.query.trim()
+            a.jobs.push(if q.starts_with("https://github.com/") { .InstallGithub(q) } else { .SearchExtensions(q) })
+        }
+        .Files => ()
+    }
+}

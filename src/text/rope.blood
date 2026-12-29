@@ -1,0 +1,346 @@
+/// Text in pieces, so an edit in a large file stays quick.
+namespace potatui
+
+priv const CHUNK_MAX: u64 = 1024
+priv const NIL: u32 = 0
+
+/// One chunk of text in the tree. `bytes` and `breaks` total the whole subtree. A chunk that was not
+/// edited is `kept` bytes of the file as it was read, at `from`; else `kept` is 0 and `text` has it.
+priv struct RopeNode {
+    left: u32 = 0
+    right: u32 = 0
+    prio: u64 = 0
+    text: Vec<u8> = []
+    from: u64 = 0
+    kept: u64 = 0
+    own_breaks: u64 = 0
+    bytes: u64 = 0
+    breaks: u64 = 0
+}
+
+/// Text as a balanced tree (an implicit treap) of chunks up to `CHUNK_MAX` bytes. Edits and
+/// line lookups take O(log n). Node 0 is the empty tree.
+pub struct Rope {
+    /// The file as it was read. It never changes.
+    priv base: Vec<u8> = []
+    priv nodes: Vec<RopeNode>
+    priv free: Vec<u32>
+    priv root: u32
+    priv seed: u64
+}
+
+priv fn count_breaks(b: [u8]) -> u64 {
+    std.bytes.count_byte(b, '\n')
+}
+
+/// The bytes of one chunk.
+priv fn rope_own(r: Rope, i: u64) -> [u8] from { r } {
+    if r.nodes[i].kept > 0 { r.base.view_of()[r.nodes[i].from..r.nodes[i].from + r.nodes[i].kept] } else { r.nodes[i].text.view_of() }
+}
+
+priv fn RopeNode.size(n: RopeNode) -> u64 { if n.kept > 0 { n.kept } else { n.text.len() } }
+
+pub fn Rope.new() -> Rope {
+    let nodes: Vec<RopeNode> = []
+    nodes.push(RopeNode {})
+    Rope { nodes: move nodes, free: [], root: NIL, seed: 0x9E3779B97F4A7C15 }
+}
+
+pub fn Rope.from_bytes(b: [u8]) -> Rope { Rope.from_vec(b.to_vec()) }
+
+/// Takes the bytes as they are, without a copy, so that a large file opens quickly.
+pub fn Rope.from_vec(move b: Vec<u8>) -> Rope {
+    let r = Rope.new()
+    let len = b.len()
+    r.base = move b
+    r.nodes.reserve(len / CHUNK_MAX + 1)
+    let at: u64 = 0
+    while at < len {
+        let kept = std.num.min(CHUNK_MAX, len - at)
+        let id = rope_kept(mut r, at, kept)
+        let root = r.root
+        r.root = rope_merge(mut r, root, id)
+        at += kept
+    }
+    r
+}
+
+pub fn Rope.len(r: Rope) -> u64 { r.nodes[r.root.to_u64()].bytes }
+
+/// How many lines there are: one more than the number of line breaks.
+pub fn Rope.line_count(r: Rope) -> u64 { r.nodes[r.root.to_u64()].breaks + 1 }
+
+@overflow(wrap)
+priv fn rope_rand(mut r: Rope) -> u64 {
+    let x = r.seed
+    x ^= x << 13
+    x ^= x >> 7
+    x ^= x << 17
+    r.seed = x
+    x
+}
+
+priv fn rope_node(mut r: Rope, b: [u8]) -> u32 {
+    let breaks = count_breaks(b)
+    let node = RopeNode { prio: rope_rand(mut r), text: b.to_vec(), own_breaks: breaks, bytes: b.len(), breaks }
+    rope_add(mut r, move node)
+}
+
+/// A chunk that is a part of the file as it was read.
+priv fn rope_kept(mut r: Rope, from: u64, kept: u64) -> u32 {
+    let breaks = count_breaks(r.base.view_of()[from..from + kept])
+    let node = RopeNode { prio: rope_rand(mut r), from, kept, own_breaks: breaks, bytes: kept, breaks }
+    rope_add(mut r, move node)
+}
+
+priv fn rope_add(mut r: Rope, move node: RopeNode) -> u32 {
+    if r.free.len() > 0 {
+        let id = r.free[r.free.len() - 1]
+        r.free.truncate(r.free.len() - 1)
+        r.nodes[id.to_u64()] = move node
+        id
+    } else {
+        r.nodes.push(move node)
+        (r.nodes.len() - 1).to_u32()
+    }
+}
+
+priv fn rope_build(mut r: Rope, b: [u8]) -> u32 {
+    let root = NIL
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.num.min(at + CHUNK_MAX, b.len())
+        let id = rope_node(mut r, b[at..end])
+        root = rope_merge(mut r, root, id)
+        at = end
+    }
+    root
+}
+
+priv fn rope_total(mut r: Rope, id: u32) {
+    let i = id.to_u64()
+    let a = r.nodes[i].left.to_u64()
+    let b = r.nodes[i].right.to_u64()
+    let bytes = r.nodes[a].bytes + r.nodes[b].bytes + r.nodes[i].size()
+    let breaks = r.nodes[a].breaks + r.nodes[b].breaks + r.nodes[i].own_breaks
+    r.nodes[i].bytes = bytes
+    r.nodes[i].breaks = breaks
+}
+
+priv fn rope_merge(mut r: Rope, a: u32, b: u32) -> u32 {
+    if a == NIL { return b }
+    if b == NIL { return a }
+    if r.nodes[a.to_u64()].prio >= r.nodes[b.to_u64()].prio {
+        let right = r.nodes[a.to_u64()].right
+        let m = rope_merge(mut r, right, b)
+        r.nodes[a.to_u64()].right = m
+        rope_total(mut r, a)
+        a
+    } else {
+        let left = r.nodes[b.to_u64()].left
+        let m = rope_merge(mut r, a, left)
+        r.nodes[b.to_u64()].left = m
+        rope_total(mut r, b)
+        b
+    }
+}
+
+/// Splits the tree at `id` into the first `at` bytes and the rest, cutting a chunk if needed.
+priv fn rope_split(mut r: Rope, id: u32, at: u64) -> (u32, u32) {
+    if id == NIL { return (NIL, NIL) }
+    let i = id.to_u64()
+    let left = r.nodes[i].left
+    let right = r.nodes[i].right
+    let before = r.nodes[left.to_u64()].bytes
+    let own = r.nodes[i].size()
+    if at <= before {
+        let (a, b) = rope_split(mut r, left, at)
+        r.nodes[i].left = b
+        rope_total(mut r, id)
+        (a, id)
+    } else if at >= before + own {
+        let (a, b) = rope_split(mut r, right, at - before - own)
+        r.nodes[i].right = a
+        rope_total(mut r, id)
+        (id, b)
+    } else {
+        let head = at - before
+        let kept = r.nodes[i].kept
+        let from = r.nodes[i].from + head
+        let tail = if kept > 0 { [] } else { r.nodes[i].text.view_of()[head..].to_vec() }
+        let breaks = count_breaks(rope_own(r, i)[..head])
+        if kept > 0 { r.nodes[i].kept = head } else { r.nodes[i].text.truncate(head) }
+        r.nodes[i].own_breaks = breaks
+        r.nodes[i].right = NIL
+        rope_total(mut r, id)
+        let cut = if kept > 0 { rope_kept(mut r, from, kept - head) } else { rope_node(mut r, tail) }
+        (id, rope_merge(mut r, cut, right))
+    }
+}
+
+priv fn rope_drop(mut r: Rope, id: u32) {
+    if id == NIL { return }
+    let left = r.nodes[id.to_u64()].left
+    let right = r.nodes[id.to_u64()].right
+    rope_drop(mut r, left)
+    rope_drop(mut r, right)
+    r.nodes[id.to_u64()] = RopeNode {}
+    r.free.push(id)
+}
+
+/// Adds `b` inside the chunk that holds `at`, when it has room. This keeps typing from making
+/// a node for each key.
+priv fn rope_insert_small(mut r: Rope, id: u32, at: u64, b: [u8]) -> bool {
+    if id == NIL { return false }
+    let i = id.to_u64()
+    let left = r.nodes[i].left
+    let right = r.nodes[i].right
+    let before = r.nodes[left.to_u64()].bytes
+    let own = r.nodes[i].size()
+    let done = if at < before {
+        rope_insert_small(mut r, left, at, b)
+    } else if at > before + own {
+        rope_insert_small(mut r, right, at - before - own, b)
+    } else if own + b.len() <= CHUNK_MAX {
+        let k = at - before
+        let next = Vec.with_capacity<u8>(own + b.len())
+        next.push_bytes(rope_own(r, i)[..k])
+        next.push_bytes(b)
+        next.push_bytes(rope_own(r, i)[k..])
+        r.nodes[i].text = move next
+        r.nodes[i].kept = 0
+        r.nodes[i].own_breaks += count_breaks(b)
+        true
+    } else { false }
+    if done { rope_total(mut r, id) }
+    done
+}
+
+/// Inserts `b` before byte `at` (clamped to the end).
+pub fn Rope.insert(mut r: Rope, at: u64, b: [u8]) {
+    if b.len() == 0 { return }
+    let pos = std.num.min(at, r.len())
+    let root = r.root
+    if b.len() <= CHUNK_MAX / 2 && rope_insert_small(mut r, root, pos, b) { return }
+    let (x, z) = rope_split(mut r, root, pos)
+    let y = rope_build(mut r, b)
+    let xy = rope_merge(mut r, x, y)
+    r.root = rope_merge(mut r, xy, z)
+}
+
+/// Removes the bytes in `from..to` (clamped).
+pub fn Rope.delete(mut r: Rope, from: u64, to: u64) {
+    let hi = std.num.min(to, r.len())
+    if from >= hi { return }
+    let root = r.root
+    let (ab, c) = rope_split(mut r, root, hi)
+    let (a, b) = rope_split(mut r, ab, from)
+    rope_drop(mut r, b)
+    r.root = rope_merge(mut r, a, c)
+}
+
+priv fn rope_read(r: Rope, id: u32, from: u64, to: u64, mut out: Vec<u8>) {
+    if id == NIL || from >= to { return }
+    let n: view RopeNode = r.nodes[id.to_u64()]
+    let before = r.nodes[n.left.to_u64()].bytes
+    let own = n.size()
+    if from < before { rope_read(r, n.left, from, std.num.min(to, before), mut out) }
+    if from < before + own && to > before {
+        let a = if from > before { from - before } else { 0 }
+        let b = std.num.min(to - before, own)
+        out.push_bytes(rope_own(r, id.to_u64())[a..b])
+    }
+    if to > before + own {
+        let skip = before + own
+        rope_read(r, n.right, if from > skip { from - skip } else { 0 }, to - skip, mut out)
+    }
+}
+
+pub fn Rope.bytes(r: Rope, from: u64, to: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    rope_read(r, r.root, from, std.num.min(to, r.len()), mut out)
+    out
+}
+
+/// The text in `from..to`; bytes that are not UTF-8 become replacement characters.
+pub fn Rope.text(r: Rope, from: u64, to: u64) -> str { std.text.from_utf8_lossy(r.bytes(from, to)) }
+
+/// The byte at which `line` starts (the end of the text when there is no such line).
+pub fn Rope.line_start(r: Rope, line: u64) -> u64 {
+    if line == 0 { return 0 }
+    if line >= r.line_count() { return r.len() }
+    let want = line
+    let id = r.root
+    let base: u64 = 0
+    while id != NIL {
+        let n: view RopeNode = r.nodes[id.to_u64()]
+        let l: view RopeNode = r.nodes[n.left.to_u64()]
+        if want <= l.breaks {
+            id = n.left
+        } else if want <= l.breaks + n.own_breaks {
+            let k = want - l.breaks
+            let own = rope_own(r, id.to_u64())
+            for i in 0..own.len() {
+                if own[i] == '\n' {
+                    k -= 1
+                    if k == 0 { return base + l.bytes + i + 1 }
+                }
+            }
+            return base + l.bytes + own.len()
+        } else {
+            want -= l.breaks + n.own_breaks
+            base += l.bytes + n.size()
+            id = n.right
+        }
+    }
+    base
+}
+
+/// The end of `line`, before its `\n` or `\r\n`.
+pub fn Rope.line_end(r: Rope, line: u64) -> u64 {
+    if line + 1 >= r.line_count() { return r.len() }
+    let brk = r.line_start(line + 1) - 1
+    if brk > r.line_start(line) && r.byte_at(brk - 1) == '\r' { brk - 1 } else { brk }
+}
+
+/// The line that holds byte `at`.
+pub fn Rope.line_of(r: Rope, at: u64) -> u64 {
+    let want = std.num.min(at, r.len())
+    let id = r.root
+    let line: u64 = 0
+    while id != NIL {
+        let n: view RopeNode = r.nodes[id.to_u64()]
+        let l: view RopeNode = r.nodes[n.left.to_u64()]
+        if want < l.bytes {
+            id = n.left
+        } else if want <= l.bytes + n.size() {
+            return line + l.breaks + count_breaks(rope_own(r, id.to_u64())[..want - l.bytes])
+        } else {
+            line += l.breaks + n.own_breaks
+            want -= l.bytes + n.size()
+            id = n.right
+        }
+    }
+    line
+}
+
+pub fn Rope.byte_at(r: Rope, at: u64) -> u8 {
+    let want = at
+    let id = r.root
+    while id != NIL {
+        let n: view RopeNode = r.nodes[id.to_u64()]
+        let before = r.nodes[n.left.to_u64()].bytes
+        if want < before { id = n.left }
+        else if want < before + n.size() { return rope_own(r, id.to_u64())[want - before] }
+        else { want -= before + n.size(); id = n.right }
+    }
+    0
+}
+
+pub fn Rope.line_text(r: Rope, line: u64) -> str { r.text(r.line_start(line), r.line_end(line)) }
+
+/// The deepest path, to check that the tree stays balanced.
+priv fn rope_depth(r: Rope, id: u32) -> u64 {
+    if id == NIL { return 0 }
+    1 + std.num.max(rope_depth(r, r.nodes[id.to_u64()].left), rope_depth(r, r.nodes[id.to_u64()].right))
+}

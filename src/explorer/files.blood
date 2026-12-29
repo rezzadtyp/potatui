@@ -1,0 +1,238 @@
+/// Making, renaming, moving and deleting files from the explorer.
+namespace potatui
+
+/// The kernel reports our own move within this time; it is not a change by another program.
+priv const OWN_MOVE_MS: u64 = 2000
+
+/// Whether keys go to the explorer's list.
+pub fn App.in_files(a: App) -> bool { a.focus == .Side && a.side == .Files && a.side_open }
+
+/// The path as people read it: from the project's folder, which is itself `./`.
+priv fn App.shown_path(a: App, path: str) -> str { if path == a.root { "./" } else { a.relative(path) } }
+
+priv fn App.path_from(a: App, typed: str) -> str { std.path.normalize(std.path.join(a.root, typed.trim())) }
+
+/// `path` after `from` became `to`, or `None` when it is not in there.
+pub fn path_after(path: str, from: str, to: str) -> Option<str> {
+    if path == from { .Some(to.clone()) } else if path.starts_with("$from/") { .Some("$to${path[from.len()..]}") } else { .None }
+}
+
+/// The folder new files go to: the one chosen in the explorer, else the one of the file last shown.
+pub fn App.new_folder_in(a: App) -> str {
+    if a.in_files() {
+        if a.tree_at >= a.tree.len() { return a.root.clone() }
+        return a.row_folder(a.tree_at)
+    }
+    let last = a.last_path()
+    if last.starts_with("${a.root}/") { std.path.parent(last) ?? a.root.clone() } else { a.root.clone() }
+}
+
+/// The folder a row stands for: itself, or the one a file is in.
+priv fn App.row_folder(a: App, i: u64) -> str {
+    if a.tree[i].dir { a.tree[i].path.clone() } else { std.path.parent(a.tree[i].path) ?? a.root.clone() }
+}
+
+/// The file a command is about: the chosen row, else the file being edited.
+pub fn App.subject(a: App) -> Option<str> {
+    if a.in_files() { return if a.tree_at < a.tree.len() { .Some(a.tree[a.tree_at].path.clone()) } else { .None } }
+    let .Some(t) = a.current() else { return .None }
+    if a.tabs[t].path.starts_with("/") { .Some(a.tabs[t].path.clone()) } else { .None }
+}
+
+/// Asks for a path, starting in the folder that is chosen.
+pub fn App.ask_new(mut a: App, kind: PaletteKind) needs { std.sys.Fs } {
+    let dir = a.new_folder_in()
+    a.show_palette(kind, if dir == a.root { "" } else { "${a.relative(dir)}/" })
+}
+
+/// Asks how to rename, where to move or whether to delete the chosen file.
+pub fn App.ask_change(mut a: App, kind: PaletteKind) needs { std.sys.Fs } {
+    let .Some(path) = a.subject() else { a.say("Choose a file in the explorer first"); return }
+    a.about = path.clone()
+    if kind == .MoveFile { a.folders = a.folders_for(path) }
+    a.show_palette(kind, if kind == .RenameFile { file_name(path) } else { "" })
+}
+
+/// Every folder that `path` can move to.
+priv fn App.folders_for(a: App, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let all: Vec<str> = [a.root.clone()]
+    let k: u64 = 0
+    while k < all.len() && all.len() < MAX_FILES {
+        for r in tree_level(all[k], 0) { if r.dir && r.path != path && !a.settings.exclude.contains(r.name) { all.push(r.path.clone()) } }
+        k += 1
+    }
+    let home = std.path.parent(path) ?? ""
+    all.retain { d => d != home }
+    all
+}
+
+/// The rows of a file question, for the text typed so far.
+pub fn App.file_items(a: App, kind: PaletteKind, q: str) -> Vec<Item> {
+    let name = file_name(a.about)
+    match kind {
+        .NewFile => [Item { label: "Create file $q", detail: "Enter", value: q.clone() }]
+        .NewFolder => [Item { label: "Create folder $q", detail: "Enter", value: q.clone() }]
+        .SaveAs => [Item { label: "Save as $q", detail: "Enter", value: q.clone() }]
+        .RenameFile => [Item { label: "Rename $name to $q", detail: "Enter", value: q.clone() }]
+        .MoveFile => [Item { label: a.shown_path(d), detail: "", value: d.clone() } for d in a.folders]
+        .DeleteFile => [
+            Item { label: "Delete ${a.relative(a.about)}", detail: "for good", value: "delete" }
+            Item { label: "Keep it", detail: "", value: "" }
+        ]
+        _ => []
+    }
+}
+
+/// Does what a file question asked. What was typed stays when it cannot be done.
+pub fn App.accept_file(mut a: App, kind: PaletteKind, value: str, now: u64) needs { std.sys.Fs } {
+    let about = a.about.clone()
+    let done = match kind {
+        .NewFile => a.make_file(value)
+        .NewFolder => a.make_folder(value)
+        .SaveAs => a.save_as(value, now)
+        .RenameFile => if value.trim().len() == 0 { a.say("Type a name"); false }
+            else { let dir = std.path.parent(about) ?? "/"; a.relocate(about, std.path.normalize(std.path.join(dir, value.trim())), now) }
+        .MoveFile => a.relocate(about, std.path.join(value, file_name(about)), now)
+        _ => { if value == "delete" { a.delete_path(about) }; true }
+    }
+    if !done && kind != .MoveFile { let why = a.toast.clone(); a.show_palette(kind, value); a.toast = why }
+}
+
+/// Whether a new file or folder can have this path; says why not.
+priv fn App.is_free(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? true) { return true }
+    a.say("${a.shown_path(path)} already exists")
+    false
+}
+
+priv fn App.names_file(mut a: App, typed: str) -> bool {
+    let s = typed.trim()
+    if s.len() > 0 && !s.ends_with("/") { return true }
+    a.say("Type a name for the file")
+    false
+}
+
+priv fn App.make_file(mut a: App, typed: str) -> bool needs { std.sys.Fs } {
+    if !a.names_file(typed) { return false }
+    let path = a.path_from(typed)
+    if !a.is_free(path) { return false }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+        // Fails when the file came to be just now, so nothing is ever replaced.
+        std.sys.Fs.close(std.sys.Fs.open(path, .CreateNew)?)?
+    } catch { std.sys.IoError { .. } => { a.say("Cannot create ${a.shown_path(path)}"); return false } }
+    a.files = .None
+    a.refresh_tree()
+    a.show_row(path)
+    let _ = a.open(path)
+    a.say("Created ${a.shown_path(path)}")
+    true
+}
+
+priv fn App.make_folder(mut a: App, typed: str) -> bool needs { std.sys.Fs } {
+    if typed.trim().len() == 0 { a.say("Type a name for the folder"); return false }
+    let path = a.path_from(typed)
+    if !a.is_free(path) { return false }
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { .. } => { a.say("Cannot create ${a.shown_path(path)}"); return false } }
+    a.refresh_tree()
+    // Chosen, so that a new file goes into it.
+    a.side_open = true
+    a.side = .Files
+    a.focus = .Side
+    a.show_row(path)
+    a.say("Created ${a.shown_path(path)}/")
+    true
+}
+
+priv fn App.save_as(mut a: App, typed: str, now: u64) -> bool needs { std.sys.Fs } {
+    let .Some(t) = a.current() else { return true }
+    if !a.names_file(typed) { return false }
+    let path = a.path_from(typed)
+    if !a.is_free(path) { return false }
+    try { std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")? } catch { std.sys.IoError { .. } => { a.say("Cannot save $path"); return false } }
+    a.tabs[t].path = path.clone()
+    a.save(now)
+    if !(std.sys.Fs.exists(path) ?? false) { a.tabs[t].path = ""; return false }
+    a.show_row(path)
+    a.jobs.push(.LspOpen(path))
+    true
+}
+
+/// Renames or moves a file or folder. Open tabs, open folders and places to go back to follow it.
+pub fn App.relocate(mut a: App, from: str, to: str, now: u64) -> bool needs { std.sys.Fs } {
+    if from == to { return true }
+    if to.starts_with("$from/") { a.say("A folder cannot go into itself"); return false }
+    if !a.is_free(to) { return false }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? "/")?
+        std.sys.Fs.rename(from, to)?
+    } catch { std.sys.IoError { .. } => { a.say("Cannot move ${a.shown_path(from)} to ${a.shown_path(to)}"); return false } }
+    let shown = a.current()
+    for i in 0..a.tabs.len() {
+        let .Some(p) = path_after(a.tabs[i].path, from, to) else { continue }
+        // Another ending can mean another language.
+        if language_of(p) != language_of(a.tabs[i].path) { a.tabs[i].paint = Highlighter {} }
+        a.tabs[i].path = p.clone()
+        if shown is .Some(t) { if t == i { a.jobs.push(.LspOpen(p)) } }
+    }
+    for i in 0..a.tree.len() { if path_after(a.tree[i].path, from, to) is .Some(p) { a.tree[i].path = p } }
+    for i in 0..a.found.len() { if path_after(a.found[i].path, from, to) is .Some(p) { a.found[i].path = p } }
+    for i in 0..a.problems.len() { if path_after(a.problems[i].path, from, to) is .Some(p) { a.problems[i].path = p } }
+    a.places_follow(from, to)
+    a.moved_to = to.clone()
+    a.moved_ms = now
+    a.files = .None
+    a.refresh_tree()
+    a.show_row(to)
+    a.say("${a.shown_path(from)} is now ${a.shown_path(to)}")
+    true
+}
+
+/// Whether this is the kernel's report of our own move.
+pub fn App.is_own_move(a: App, path: str, now: u64) -> bool { path == a.moved_to && now < a.moved_ms + OWN_MOVE_MS }
+
+/// Deletes a file, or a folder with all in it. Tabs with unsaved changes stay, so no work is lost.
+priv fn App.delete_path(mut a: App, path: str) needs { std.sys.Fs } {
+    let ok = try { std.sys.Fs.remove_tree(path)?; true } catch { std.sys.IoError { .. } => false }
+    let kept: u64 = 0
+    let i = a.tabs.len()
+    while i > 0 {
+        i -= 1
+        if path_after(a.tabs[i].path, path, path) is .None || (std.sys.Fs.exists(a.tabs[i].path) ?? true) { continue }
+        if a.tabs[i].is_dirty() { kept += 1 } else { a.close_tab(i) }
+    }
+    a.files = .None
+    a.refresh_tree()
+    a.say(if !ok { "Cannot delete all of ${a.relative(path)}" } else if kept > 0 { "Deleted ${a.relative(path)}. Its unsaved tab is still open." } else { "Deleted ${a.relative(path)}" })
+}
+
+// ---- mouse ----
+
+/// Where a row that is dragged would go if it were let go here.
+pub fn App.drop_folder(a: App, hit: Hit) -> Option<str> {
+    if a.side != .Files || a.tree_at >= a.tree.len() { return .None }
+    let dir = match hit {
+        .Row(i) => if i < a.tree.len() { a.row_folder(i) } else { return .None }
+        .Side => a.root.clone()
+        _ => return .None
+    }
+    let from = a.tree[a.tree_at].path.clone()
+    if dir == from || dir.starts_with("$from/") || dir == (std.path.parent(from) ?? "") { .None } else { .Some(dir) }
+}
+
+pub fn App.drag_row(mut a: App, hit: Hit) {
+    // Until the pointer leaves the row this is a click.
+    if a.drag == .Row && hit == .Row(a.tree_at) { return }
+    a.drag = .Drop
+    a.toast = if a.drop_folder(hit) is .Some(d) { "Move ${a.tree[a.tree_at].name} to ${a.shown_path(d)}" } else { "" }
+}
+
+pub fn App.release_row(mut a: App, hit: Hit, now: u64) needs { std.sys.Fs } {
+    let dropped = a.drag == .Drop
+    a.drag = .None
+    if !dropped { let i = a.tree_at; a.pick_row(i); return }
+    a.toast = ""
+    let .Some(dir) = a.drop_folder(hit) else { return }
+    let from = a.tree[a.tree_at].path.clone()
+    let _ = a.relocate(from, std.path.join(dir, file_name(from)), now)
+}

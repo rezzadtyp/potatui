@@ -1,0 +1,225 @@
+namespace potatui
+
+fn Rig.with_settings(mut r: Rig, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/c") ?? ()
+    r.app.settings_path = "/c/settings.toml"
+    std.sys.write_text("/c/settings.toml", text) ?? ()
+    r.app.load_settings()
+}
+
+test "settings: the starting file says exactly the defaults" {
+    let s = parse_settings(settings_template())?
+    let d = Settings {}
+    assert s.bad.len() == 0
+    assert s.theme == d.theme && s.icons == d.icons && s.shell == d.shell && s.build == d.build
+    assert s.tab_size == d.tab_size && s.insert_spaces == d.insert_spaces && s.line_numbers == d.line_numbers
+    assert s.scroll_lines == d.scroll_lines && s.close_brackets == d.close_brackets && s.servers == d.servers
+    assert s.trim_on_save == d.trim_on_save && s.newline_on_save == d.newline_on_save
+    assert s.side_show == d.side_show && s.side_width == d.side_width && s.drawer_height == d.drawer_height
+    assert s.exclude == d.exclude && s.max_results == d.max_results
+}
+
+test "settings: every example in the starting file works when its # is taken away" {
+    let text = ""
+    for l in settings_template().split("\n") {
+        if l.starts_with("# [") || (l.starts_with("# ") && l.contains(" = ") && !l.contains("like")) { text.push(l[2..]) } else { text.push(l) }
+        text.push("\n")
+    }
+    let s = parse_settings(text)?
+    assert s.bad == []
+    assert s.keys.len() > 40
+    assert s.languages.len() == 2
+    let t = Theme.default()
+    assert t.recolor(s.colors) == []
+}
+
+test "settings: saving the file in the editor applies it at once" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("")
+        r.main()
+        assert r.screen().contains(" 1 ")
+        let _ = r.app.open("/c/settings.toml")
+        r.app.paste("""
+            theme = "Potatui Light"
+            icons = "Letters"
+            [editor]
+            tab_size = 2
+            line_numbers = false
+            scroll_lines = 1
+            close_brackets = false
+            [sidebar]
+            width = 34
+            [colors]
+            accent = "#ff8800"
+            [colors.syntax]
+            comment = "#123456"
+            [keys]
+            "Ctrl+Shift+S" = "workspace::Save"
+            "alt-t" = false
+            [language.md]
+            insert_spaces = false
+            tab_size = 8
+            """, r.now)
+        assert r.app.settings.tab_size == 4
+        r.ctrl('s')
+        assert r.app.toast == "Settings applied"
+        assert !r.app.theme.dark
+        assert r.app.theme.accent == 0xFF8800
+        assert r.app.theme.ink("comment").rgb == 0x123456
+        assert r.app.layout().side.w == 34
+        assert r.app.keymap.find("ctrl-shift-s") is .Some(_)
+        assert r.app.keymap.find("alt-t") is .None
+        assert r.screen().contains("md README.md")
+        let _ = r.app.open("/p/src/main.rs")
+        r.key(terminal.KEY_TAB, 0)
+        r.typing("(")
+        assert r.text().starts_with("  (fn main")
+        assert gutter_width(r.app.tabs[0]) == 1
+        let _ = r.app.open("/p/README.md")
+        r.key(terminal.KEY_TAB, 0)
+        assert r.text().starts_with("\t# Demo")
+        assert r.app.tabs[r.app.current() ?? 99].col() == 8
+    }
+}
+
+test "settings: a mistake is reported and the working settings stay" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("[editor]\ntab_size = 2\n")
+        r.with_settings("[editor]\ntab_size = = 3\n")
+        assert r.app.toast.starts_with("settings.toml line 2")
+        assert r.app.settings.tab_size == 2
+        r.with_settings("theme = \"Nope\"\n[editor]\ntab_size = 99\ntabsize = 1\nline_numbers = false\n[keys]\n\"f9\" = \"no::Such\"\n")
+        assert r.app.settings.bad.len() == 3
+        assert r.app.toast.contains("editor.tab_size must be a number from 1 to 16 (and 3 more)")
+        // What is right in the same file still counts.
+        assert !r.app.settings.line_numbers
+        assert r.app.settings.tab_size == 4
+        assert r.app.theme.name == "Potatui Dark"
+    }
+}
+
+test "settings: alt-, makes the file once and opens it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.Fs.make_dir_all("/c")?
+        r.app.settings_path = "/c/settings.toml"
+        r.key(',', terminal.MOD_ALT)
+        assert r.text().contains("[editor]")
+        assert std.sys.Fs.read_text("/c/settings.toml")? == settings_template()
+        r.typing("# mine")
+        r.ctrl('s')
+        r.ctrl('w')
+        r.key(',', terminal.MOD_ALT)
+        assert r.text().starts_with("# mine")
+    }
+}
+
+test "settings: saving trims line ends and adds the last line break when asked" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("[editor]\ntrim_spaces_on_save = true\nfinal_newline_on_save = true\n")
+        std.sys.write_text("/p/t.txt", "a  \r\n  b\t\r\nc ")?
+        let _ = r.app.open("/p/t.txt")
+        r.ctrl('s')
+        assert std.sys.Fs.read_text("/p/t.txt")? == "a\r\n  b\r\nc\r\n"
+        r.ctrl('z')
+        assert r.text() == "a  \r\n  b\t\r\nc "
+    }
+}
+
+test "settings: excluded folders and the result limit hold in a search" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.query = "l"
+        r.app.search()
+        assert r.app.found.len() > 2
+        r.with_settings("[search]\nexclude = [\"deep\"]\nmax_results = 2\n")
+        r.app.search()
+        assert r.app.found.len() == 2
+        r.app.query = "a needle"
+        r.app.search()
+        assert r.app.found.len() == 0
+    }
+}
+
+test "settings: a language can have its own server, or none" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("[language.rs]\nserver = [\"my-server\", \"--fast\"]\n")
+        assert r.app.server_of("/p/a.rs") == ["my-server", "--fast"]
+        assert r.app.server_of("/p/a.go") == ["gopls"]
+        assert !r.app.asks_extensions("/p/a.rs") && r.app.asks_extensions("/p/a.go")
+        r.with_settings("[language_servers]\nenabled = false\n")
+        assert r.app.server_of("/p/a.go").len() == 0
+        assert r.app.jobs.contains(.LspStop)
+    }
+}
+
+test "switchers: the theme list previews, escape puts it back and enter keeps it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("# my notes\ntheme = \"Potatui Dark\" # dark\n[editor]\ntab_size = 2\n")
+        r.key('t', terminal.MOD_ALT)
+        let s = r.screen()
+        for t in built_in_themes() { assert s.contains(t.name) }
+        assert r.app.theme.name == "Potatui Dark"
+        r.key(terminal.KEY_DOWN, 0)
+        assert r.app.theme.name == "Potatui Light"
+        r.key(terminal.KEY_ESCAPE, 0)
+        assert r.app.theme.name == "Potatui Dark"
+        r.key('t', terminal.MOD_ALT)
+        r.typing("forest")
+        assert r.app.theme.name == "Potatui Forest"
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.theme.name == "Potatui Forest"
+        let text = std.sys.Fs.read_text("/c/settings.toml")?
+        assert text == "# my notes\ntheme = \"Potatui Forest\" # dark\n[editor]\ntab_size = 2\n"
+        // Clicking away from the list is not a choice.
+        r.key('t', terminal.MOD_ALT)
+        r.key(terminal.KEY_DOWN, 0)
+        r.click(50, 28)
+        assert r.app.theme.name == "Potatui Forest"
+    }
+}
+
+test "switchers: a choice reaches a settings file that is open, and spares unsaved text" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("theme = \"Potatui Dark\"\n")
+        let _ = r.app.open("/c/settings.toml")
+        r.app.keep("icons", "Emoji", r.now)
+        assert r.text().contains("icons = \"Emoji\"")
+        assert !r.app.tabs[0].is_dirty()
+        r.typing("# x\n")
+        r.app.keep("icons", "None", r.now)
+        assert r.text().contains("icons = \"None\"") && r.text().contains("# x")
+        assert std.sys.Fs.read_text("/c/settings.toml")?.contains("Emoji")
+    }
+}
+
+test "switchers: each icon set changes the explorer and keeps names in line" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("")
+        r.click_on("▸ src")
+        r.key('i', terminal.MOD_ALT)
+        let seen: Vec<str> = []
+        for set in ICON_SETS {
+            assert r.app.icons == set
+            let line = r.line(r.find("main.rs").1)
+            assert !seen.contains(line)
+            seen.push(line)
+            r.key(terminal.KEY_DOWN, 0)
+        }
+        r.typing("letters")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.icons == "Letters"
+        assert r.screen().contains("rs main.rs")
+        assert std.sys.Fs.read_text("/c/settings.toml")?.contains("icons = \"Letters\"")
+        for f in ["a.c", "Makefile", "x", ".gitignore", "a.é", "a.json"] {
+            for set in ICON_SETS { let w = icon(set, f, false, false).glyph.str_width(); assert w <= 2 }
+        }
+    }
+}

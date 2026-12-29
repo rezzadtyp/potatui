@@ -1,0 +1,533 @@
+/// Runs an extension's `extension.wasm` against Zed's extension API.
+///
+/// The guest reaches nothing by itself. Files are limited to the extension's own work folder, and
+/// programs, downloads and npm each need their capability. Slow work leaves through `Turn.Wait`,
+/// so the editor stays live while the guest is paused.
+namespace potatui
+
+/// Work an extension waits for.
+@derive(Eq, Show)
+pub enum Want {
+    Release { repo: str, tag: str, pre: bool, assets: bool }
+    Download { url: str, to: str, kind: u64 }
+    Run { argv: Vec<str> }
+    Executable { path: str }
+    NpmLatest { name: str }
+    NpmInstall { name: str, version: str }
+}
+
+@derive(Eq, Show)
+pub enum Turn {
+    /// A language server's command line and environment.
+    Command { argv: Vec<str>, env: Vec<(str, str)> }
+    Failed(str)
+    Wait(Want)
+}
+
+pub struct ReleaseInfo { pub version: str, pub assets: Vec<(str, str)> }
+
+struct OpenFile { path: str, at: u64 = 0, dir: bool }
+
+pub struct ExtHost {
+    pub id: str
+    vm: Vm
+    /// The only folder the guest can read and write.
+    work: str
+    root: str
+    files: Vec<Option<OpenFile>> = []
+    pub exec: bool
+    pub download: bool
+    pub npm: bool
+    /// What the guest printed.
+    pub log: str = ""
+    pub note: str = ""
+    /// The last capability it was refused.
+    pub refused: str = ""
+    /// The user's `PATH`, for finding programs.
+    path: str
+    ret: u64 = 0
+}
+
+priv const GUEST_FUEL: u64 = 300_000_000
+priv const GUEST_PAGES: u64 = 2048
+priv const EBADF: u64 = 8
+priv const EINVAL: u64 = 28
+priv const EIO: u64 = 29
+priv const ENOENT: u64 = 44
+priv const ENOSYS: u64 = 52
+priv const ENOTCAPABLE: u64 = 76
+
+/// The first core module of a component, which is the extension's own code; the ones after it
+/// only adapt it to other hosts. A plain module is returned as it is.
+pub fn core_module(b: [u8]) -> Vec<u8> fails { BadModule } {
+    if b.len() < 8 || b[0] != 0 || b[1] != 'a' || b[2] != 's' || b[3] != 'm' { fail BadModule { why: "not WebAssembly" } }
+    if b[6] == 0 { return b.to_vec() }
+    let at: u64 = 8
+    while at < b.len() {
+        let id = b[at]
+        at += 1
+        let n: u64 = 0
+        let s: u64 = 0
+        loop {
+            if at >= b.len() || s > 35 { fail BadModule { why: "the component is damaged" } }
+            let v = b[at]
+            at += 1
+            n |= (v & 127).to_u64() << s
+            s += 7
+            if v < 128 { break }
+        }
+        if n > b.len() - at { fail BadModule { why: "the component is cut short" } }
+        if id == 1 { return b[at..at + n].to_vec() }
+        at += n
+    }
+    fail BadModule { why: "the component has no code" }
+}
+
+/// Loads an extension's code and starts it. `found` maps program names to paths.
+pub fn ExtHost.start(x: Installed, wasm: [u8], work: str, root: str, path: str) -> ExtHost needs { std.sys.Fs } fails { BadModule } {
+    let vm = Vm.load(core_module(wasm)?, GUEST_PAGES)?
+    let h = ExtHost {
+        id: x.manifest.id.clone(), vm: move vm, work: work.clone(), root: root.clone()
+        exec: x.exec, download: x.download, npm: x.npm, path: path.clone()
+    }
+    let _ = try std.sys.Fs.make_dir_all(work)
+    if h.vm.start is .Some(f) { h.quick(f, [])? }
+    if h.vm.export("_initialize") is .Some(f) { h.quick(f, [])? }
+    if h.vm.export("init-extension") is .Some(f) { h.quick(f, [])? }
+    h
+}
+
+/// Where `PATH` has a program.
+pub fn which(path: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") || name.len() == 0 { return .None }
+    for dir in path.split(":") {
+        if !dir.starts_with("/") { continue }
+        let p = std.path.join(dir, name)
+        let ok = try { let st = std.sys.Fs.stat(p)?; st.kind != .Dir && (st.mode == 0 || (st.mode & 0x49) != 0) } catch { std.sys.IoError { .. } => false }
+        if ok { return .Some(p) }
+    }
+    .None
+}
+
+/// What a server wants in its `initialize` request, or "null".
+pub fn ExtHost.options(mut h: ExtHost, id: str) -> str needs { std.sys.Fs } {
+    let .Some(f) = h.vm.export("language-server-initialization-options") else { return "null" }
+    let at = h.give_str(id)
+    try { h.quick(f, [at, id.len(), WORKTREE])? } catch { BadModule { .. } => return "null" }
+    let r = h.vm.result()
+    if h.vm.u8_at(r) != 0 || h.vm.u8_at(r + 4) == 0 { return "null" }
+    let text = h.str_at(r + 8)
+    let ok = try { let _ = std.json.decode_value_bytes(text, 64)?; true } catch { _ => false }
+    if ok { text } else { "null" }
+}
+
+/// Memory the guest holds.
+pub fn ExtHost.kb(h: ExtHost) -> u64 { (h.vm.mem.len() + h.vm.ops.len() * 16 + h.vm.code.len() + h.vm.stack.len() * 8) / 1024 }
+
+/// Runs a call that must not wait for slow work.
+priv fn ExtHost.quick(mut h: ExtHost, f: u32, args: [u64]) needs { std.sys.Fs } fails { BadModule } {
+    h.vm.fuel = GUEST_FUEL
+    let e = h.vm.invoke(f, args)
+    loop {
+        match e {
+            .Done => return
+            .Trap(why) => fail BadModule { why }
+            .Host(k) => {
+                if h.serve(k) is .Some(w) { let _ = w; fail BadModule { why: "it asked for a download while starting" } }
+                if h.vm.fuel == 0 { fail BadModule { why: "it ran for too long" } }
+                e = h.vm.run()
+            }
+        }
+    }
+}
+
+/// Asks for the command that starts language server `id`. `language` is for old extensions.
+pub fn ExtHost.command(mut h: ExtHost, id: str, language: str) -> Turn needs { std.sys.Fs } {
+    let .Some(f) = h.vm.export("language-server-command") else { return .Failed("it serves no language") }
+    let ty = h.vm.type_of(f).to_u64()
+    let name = h.give_str(id)
+    let args: Vec<u64> = [name, id.len()]
+    if h.vm.types[ty].params == 5 { args.push(h.give_str(language)); args.push(language.len()) }
+    args.push(WORKTREE)
+    h.vm.fuel = GUEST_FUEL
+    let e = h.vm.invoke(f, args)
+    h.go(e)
+}
+
+priv const WORKTREE: u64 = 1
+
+/// Runs the guest until it answers or needs something slow.
+priv fn ExtHost.go(mut h: ExtHost, first: Exit) -> Turn needs { std.sys.Fs } {
+    let e = first.clone()
+    loop {
+        match e {
+            .Trap(why) => return .Failed(why)
+            .Done => {
+                let at = h.vm.result()
+                if h.vm.u8_at(at) != 0 { return .Failed(h.str_at(at + 4)) }
+                let argv: Vec<str> = [h.str_at(at + 4)]
+                for i in 0..h.vm.u32_at(at + 16).to_u64() { if i > 1000 { break }; argv.push(h.str_at(h.vm.u32_at(at + 12).to_u64() + i * 8)) }
+                let env: Vec<(str, str)> = []
+                for i in 0..h.vm.u32_at(at + 24).to_u64() {
+                    if i > 1000 { break }
+                    let p = h.vm.u32_at(at + 20).to_u64() + i * 16
+                    env.push((h.str_at(p), h.str_at(p + 8)))
+                }
+                return .Command { argv, env }
+            }
+            .Host(k) => {
+                if h.serve(k) is .Some(w) { return .Wait(w) }
+                e = h.vm.run()
+            }
+        }
+    }
+}
+
+// ---- answers to slow work ----
+
+/// Goes on after a `Want` that has only success or failure.
+pub fn ExtHost.finish(mut h: ExtHost, error: Option<str>) -> Turn needs { std.sys.Fs } {
+    h.unit_result(error)
+    h.resume()
+}
+
+pub fn ExtHost.finish_release(mut h: ExtHost, r: Option<ReleaseInfo>) -> Turn needs { std.sys.Fs } {
+    let at = h.ret
+    if r is .Some(x) {
+        let list = h.alloc(x.assets.len() * 16, 4)
+        for i in 0..x.assets.len() {
+            h.put_str(list + i * 16, x.assets[i].0)
+            h.put_str(list + i * 16 + 8, x.assets[i].1)
+        }
+        h.vm.set_u32(at, 0)
+        h.put_str(at + 4, x.version)
+        h.vm.set_u32(at + 12, list.to_u32())
+        h.vm.set_u32(at + 16, x.assets.len().to_u32())
+    } else { h.vm.set_u32(at, 1); h.put_str(at + 4, "GitHub did not answer") }
+    h.vm.answer(0)
+    h.resume()
+}
+
+/// Goes on after a program ran.
+pub fn ExtHost.finish_run(mut h: ExtHost, code: Option<u32>, out: str, err: str) -> Turn needs { std.sys.Fs } {
+    let at = h.ret
+    h.vm.set_u32(at, 0)
+    h.vm.set_u32(at + 4, if code is .Some(_) { 1 } else { 0 })
+    h.vm.set_u32(at + 8, code ?? 0)
+    h.put_str(at + 12, out)
+    h.put_str(at + 20, err)
+    h.vm.answer(0)
+    h.resume()
+}
+
+/// Goes on with a text, such as a version.
+pub fn ExtHost.finish_text(mut h: ExtHost, text: Option<str>) -> Turn needs { std.sys.Fs } {
+    h.text_result(text, "it could not be found")
+    h.resume()
+}
+
+priv fn ExtHost.resume(mut h: ExtHost) -> Turn needs { std.sys.Fs } {
+    h.vm.fuel = GUEST_FUEL
+    let e = h.vm.run()
+    h.go(e)
+}
+
+// ---- values in the guest's memory ----
+
+/// Memory from the guest's own allocator.
+priv fn ExtHost.alloc(mut h: ExtHost, n: u64, align: u64) -> u64 {
+    if n == 0 { return align }
+    let .Some(f) = h.vm.export("cabi_realloc") else { return 0 }
+    let keep = h.vm.fuel
+    h.vm.fuel = 10_000_000
+    let e = h.vm.invoke(f, [0, 0, align, n])
+    h.vm.fuel = keep
+    if e == .Done { h.vm.result() } else { h.vm.fuel = 0; 0 }
+}
+
+priv fn ExtHost.give_str(mut h: ExtHost, s: str) -> u64 {
+    let at = h.alloc(s.len(), 1)
+    h.vm.put(at, s)
+    at
+}
+
+/// Writes a string's place and length at `at`.
+priv fn ExtHost.put_str(mut h: ExtHost, at: u64, s: str) {
+    let p = h.give_str(s)
+    h.vm.set_u32(at, p.to_u32())
+    h.vm.set_u32(at + 4, s.len().to_u32())
+}
+
+priv fn ExtHost.str_at(h: ExtHost, at: u64) -> str { h.vm.text_at(h.vm.u32_at(at).to_u64(), h.vm.u32_at(at + 4).to_u64()) }
+
+priv fn ExtHost.arg_str(h: ExtHost, i: u64) -> str { h.vm.text_at(h.vm.arg(i), h.vm.arg(i + 1)) }
+
+/// Answers a call whose result is `result<_, string>`.
+priv fn ExtHost.unit_result(mut h: ExtHost, error: Option<str>) {
+    let at = h.ret
+    if error is .Some(e) { h.vm.set_u32(at, 1); h.put_str(at + 4, e) } else { h.vm.set_u32(at, 0) }
+    h.vm.answer(0)
+}
+
+/// Answers a call whose result is `result<string, string>`.
+priv fn ExtHost.text_result(mut h: ExtHost, text: Option<str>, error: str) {
+    let at = h.ret
+    if text is .Some(t) { h.vm.set_u32(at, 0); h.put_str(at + 4, t) } else { h.vm.set_u32(at, 1); h.put_str(at + 4, error) }
+    h.vm.answer(0)
+}
+
+priv fn ExtHost.option_text(mut h: ExtHost, at: u64, text: Option<str>) {
+    if text is .Some(t) { h.vm.set_u32(at, 1); h.put_str(at + 4, t) } else { h.vm.set_u32(at, 0) }
+}
+
+/// A path the guest names, only when it stays in the work folder.
+pub fn inside_work(work: str, path: str) -> Option<str> {
+    let p = std.path.normalize(std.path.join(work, path))
+    if p == work || p.starts_with("$work/") { .Some(p) } else { .None }
+}
+
+// ---- the API ----
+
+/// Answers an import. Returns the work to do first when it is slow.
+priv fn ExtHost.serve(mut h: ExtHost, k: u32) -> Option<Want> needs { std.sys.Fs } {
+    let i = k.to_u64()
+    if i >= h.vm.imports.len() { h.vm.answer(0); return .None }
+    let module = h.vm.imports[i].module.clone()
+    let name = h.vm.imports[i].name.clone()
+    if module == "wasi_snapshot_preview1" { let v = h.wasi(name); h.vm.answer(v); return .None }
+    if name.contains("[resource-drop]") { h.vm.answer(0); return .None }
+    let n = h.vm.waiting.0
+    // Every call below returns through memory at its last argument.
+    h.ret = if n > 0 { h.vm.arg(n - 1) } else { 0 }
+    match name {
+        "[method]worktree.id" => h.vm.answer(1)
+        "[method]worktree.root-path" => { let at = h.ret; let r = h.root.clone(); h.put_str(at, r); h.vm.answer(0) }
+        "[method]worktree.which" => {
+            let want = h.arg_str(1)
+            let hit = which(h.path, want)
+            let at = h.ret
+            h.option_text(at, hit)
+            h.vm.answer(0)
+        }
+        "[method]worktree.shell-env" => { let at = h.ret; h.vm.set_u32(at, 4); h.vm.set_u32(at + 4, 0); h.vm.answer(0) }
+        "[method]worktree.read-text-file" => {
+            let p = inside_work(h.root, h.arg_str(1))
+            let text: Option<str> = if p is .Some(f) { try { .Some(std.sys.Fs.read_text(f)?) } catch { _ => .None } } else { .None }
+            h.text_result(text, "the file could not be read")
+        }
+        "current-platform" => {
+            let at = h.ret
+            let arm = std.os.host_cpu() == .Aarch64
+            h.vm.put(at, [if std.os.target() == .MacOs { 0 } else { 1 }, if arm { 0 } else { 2 }])
+            h.vm.answer(0)
+        }
+        "get-settings" => {
+            let language = h.arg_str(4) == "language"
+            h.text_result(.Some(if language { "{\"tab_size\":4,\"preferred_line_length\":80}" } else { "{}" }), "")
+        }
+        "set-language-server-installation-status" => {
+            let what = match h.vm.arg(2) { 1 => "downloading", 2 => "checking for updates", 3 => h.arg_str(3), _ => "" }
+            h.note = if what.len() > 0 { "${h.arg_str(0)}: $what" } else { "" }
+            h.vm.answer(0)
+        }
+        "make-file-executable" => {
+            let p = inside_work(h.work, h.arg_str(0))
+            if p is .Some(f) { return .Some(.Executable { path: f }) }
+            h.unit_result(.Some("the file is outside the extension's folder"))
+        }
+        "latest-github-release" => {
+            if !h.download { h.refuse("download_file"); return .None }
+            return .Some(.Release { repo: h.arg_str(0), tag: "", assets: h.vm.arg(2) != 0, pre: h.vm.arg(3) != 0 })
+        }
+        "github-release-by-tag-name" => {
+            if !h.download { h.refuse("download_file"); return .None }
+            return .Some(.Release { repo: h.arg_str(0), tag: h.arg_str(2), assets: false, pre: false })
+        }
+        "download-file" => {
+            if !h.download { h.refuse("download_file"); return .None }
+            let url = h.arg_str(0)
+            if !url.starts_with("https://") { h.unit_result(.Some("only https downloads are allowed")); return .None }
+            if inside_work(h.work, h.arg_str(2)) is .Some(to) { return .Some(.Download { url, to, kind: h.vm.arg(4) }) }
+            h.unit_result(.Some("the file is outside the extension's folder"))
+        }
+        "run-command" => {
+            if !h.exec { h.refuse("process:exec"); return .None }
+            let argv: Vec<str> = [h.arg_str(0)]
+            for j in 0..std.num.min(h.vm.arg(3), 1000) { argv.push(h.str_at(h.vm.arg(2) + j * 8)) }
+            return .Some(.Run { argv })
+        }
+        "node-binary-path" => {
+            let hit = which(h.path, "node")
+            h.text_result(hit, "Node.js is not installed")
+        }
+        "npm-package-latest-version" => {
+            if !h.npm { h.refuse("npm:install"); return .None }
+            return .Some(.NpmLatest { name: h.arg_str(0) })
+        }
+        "npm-package-installed-version" => {
+            let name = h.arg_str(0)
+            let at = h.ret
+            let version: Option<str> = .None
+            if inside_work(h.work, "node_modules/$name/package.json") is .Some(p) {
+                let text = std.sys.Fs.read_text(p) ?? "{}"
+                let doc = std.json.decode_value_bytes(text, 64) ?? std.json.Value.Null
+                let v = json_str(doc, "version")
+                if v.len() > 0 { version = .Some(v) }
+            }
+            h.vm.set_u32(at, 0)
+            h.option_text(at + 4, version)
+            h.vm.answer(0)
+        }
+        "npm-install-package" => {
+            if !h.npm { h.refuse("npm:install"); return .None }
+            return .Some(.NpmInstall { name: h.arg_str(0), version: h.arg_str(2) })
+        }
+        _ => {
+            // Not offered: the guest gets an error where its call has room for one.
+            h.log.push("unsupported: $module $name\n")
+            if n > 1 { h.unit_result(.Some("potatui does not offer $name")) } else { h.vm.answer(0) }
+        }
+    }
+    .None
+}
+
+priv fn ExtHost.refuse(mut h: ExtHost, capability: str) {
+    h.refused = capability.clone()
+    h.unit_result(.Some("the capability $capability is turned off for this extension"))
+}
+
+// ---- WASI, over the work folder only ----
+
+priv fn ExtHost.file(h: ExtHost, fd: u64) -> Option<OpenFile> {
+    if fd == 3 || fd == 4 { return .Some(OpenFile { path: h.work.clone(), dir: true }) }
+    if fd >= 5 && fd - 5 < h.files.len() { h.files[fd - 5].clone() } else { .None }
+}
+
+/// The path a WASI call names relative to an open folder.
+priv fn ExtHost.named(h: ExtHost, fd: u64, at: u64, n: u64) -> Option<str> {
+    let .Some(f) = h.file(fd) else { return .None }
+    let rel = h.vm.text_at(at, n)
+    if rel.starts_with("/") { return .None }
+    inside_work(h.work, std.path.join(f.path, rel))
+}
+
+priv fn ExtHost.put_stat(mut h: ExtHost, at: u64, path: str) -> u64 needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return ENOENT }
+    h.vm.put(at, [0u8; 64])
+    h.vm.put(at + 16, [if st.kind == .Dir { 3 } else { 4 }])
+    h.vm.set_u32(at + 32, st.len.to_u32())
+    0
+}
+
+priv fn ExtHost.wasi(mut h: ExtHost, name: str) -> u64 needs { std.sys.Fs } {
+    let (a, b, c, d) = (h.vm.arg(0), h.vm.arg(1), h.vm.arg(2), h.vm.arg(3))
+    match name {
+        "fd_write" => {
+            let total: u64 = 0
+            for i in 0..std.num.min(c, 64) {
+                let n = h.vm.u32_at(b + i * 8 + 4).to_u64()
+                if h.log.len() < 100_000 { h.log.push(h.vm.text_at(h.vm.u32_at(b + i * 8).to_u64(), n)) }
+                total += n
+            }
+            if a != 1 && a != 2 { return EBADF }
+            h.vm.set_u32(d, total.to_u32())
+            0
+        }
+        "environ_sizes_get" => { h.vm.set_u32(a, 1); h.vm.set_u32(b, h.work.len().to_u32() + 5); 0 }
+        "environ_get" => { h.vm.set_u32(a, b.to_u32()); h.vm.put(b, "PWD=${h.work}\0"); 0 }
+        "fd_prestat_get" => {
+            if a != 3 && a != 4 { return EBADF }
+            h.vm.set_u32(b, 0)
+            h.vm.set_u32(b + 4, if a == 3 { 1 } else { h.work.len().to_u32() })
+            0
+        }
+        "fd_prestat_dir_name" => { if a != 3 && a != 4 { return EBADF }; let s = if a == 3 { "." } else { h.work.clone() }; h.vm.put(b, s); 0 }
+        "random_get" => {
+            // Seeds hash tables; nothing here is a secret.
+            let x = std.perf.now_ns() | 1
+            for i in 0..std.num.min(b, 4096) { x ^= (x & 0x7FFFFFFFFFFF) << 13; x ^= x >> 7; x ^= (x & 0x7FFFFFFFFFFF) << 17; h.vm.put(a + i, [x.to_u8()]) }
+            0
+        }
+        "clock_time_get" => { let t = std.perf.now_ns(); h.vm.set_u32(c, (t & 0xFFFFFFFF).to_u32()); h.vm.set_u32(c + 4, (t >> 32).to_u32()); 0 }
+        "path_filestat_get" => { let .Some(p) = h.named(a, c, d) else { return ENOTCAPABLE }; let at = h.vm.arg(4); h.put_stat(at, p) }
+        "fd_filestat_get" => { let .Some(f) = h.file(a) else { return EBADF }; h.put_stat(b, f.path) }
+        "fd_fdstat_get" => { let .Some(f) = h.file(a) else { return EBADF }; h.vm.put(b, [0xFFu8; 24]); h.vm.put(b, [if f.dir { 3u8 } else { 4 }, 0, 0, 0]); 0 }
+        "path_create_directory" => {
+            let .Some(p) = h.named(a, b, c) else { return ENOTCAPABLE }
+            if std.sys.Fs.exists(p) ?? false { return 20 }
+            try { std.sys.Fs.make_dir_all(p)?; 0 } catch { std.sys.IoError { .. } => EIO }
+        }
+        "path_unlink_file" => { let .Some(p) = h.named(a, b, c) else { return ENOTCAPABLE }; try { std.sys.Fs.remove(p)?; 0 } catch { std.sys.IoError { .. } => ENOENT } }
+        "path_remove_directory" => {
+            let .Some(p) = h.named(a, b, c) else { return ENOTCAPABLE }
+            if p == h.work { return ENOTCAPABLE }
+            if (std.sys.Fs.list(p) ?? []).len() > 0 { return 55 }
+            try { std.sys.Fs.remove_tree(p)?; 0 } catch { std.sys.IoError { .. } => ENOENT }
+        }
+        "path_open" => {
+            let .Some(p) = h.named(a, c, d) else { return ENOTCAPABLE }
+            // Creating files from guest code is not offered; downloads go through the API.
+            if (h.vm.arg(4) & 1) != 0 { return ENOTCAPABLE }
+            let dir = try { std.sys.Fs.stat(p)?.kind == .Dir } catch { std.sys.IoError { .. } => return ENOENT }
+            if h.files.len() > 256 { return 33 }
+            h.files.push(.Some(OpenFile { path: p, dir }))
+            let at = h.vm.arg(8)
+            h.vm.set_u32(at, (h.files.len() + 4).to_u32())
+            0
+        }
+        "fd_close" => { if a >= 5 && a - 5 < h.files.len() { h.files[a - 5] = .None }; 0 }
+        "fd_read" => {
+            let .Some(f) = h.file(a) else { return EBADF }
+            if f.dir { return 31 }
+            let body = std.sys.Fs.read(f.path) ?? return EIO
+            let total: u64 = 0
+            for i in 0..std.num.min(c, 64) {
+                let n = std.num.min(h.vm.u32_at(b + i * 8 + 4).to_u64(), less(body.len(), f.at + total))
+                let to = h.vm.u32_at(b + i * 8).to_u64()
+                h.vm.put(to, body.view_of()[f.at + total..f.at + total + n])
+                total += n
+            }
+            h.files[a - 5] = .Some(OpenFile { path: f.path.clone(), at: f.at + total, dir: false })
+            h.vm.set_u32(d, total.to_u32())
+            0
+        }
+        "fd_readdir" => {
+            let .Some(f) = h.file(a) else { return EBADF }
+            let out: Vec<u8> = []
+            let list = std.sys.Fs.list(f.path) ?? []
+            list.sort_by { x, y => x.name.cmp(y.name) }
+            for i in std.num.min(d, list.len())..list.len() {
+                let head = [0u8; 24]
+                let next = i + 1
+                for j in 0..8u64 { head[j] = (next >> (j * 8)).to_u8(); head[8 + j] = (next >> (j * 8)).to_u8() }
+                let n = list[i].name.len()
+                head[16] = n.to_u8()
+                head[17] = (n >> 8).to_u8()
+                head[20] = if list[i].kind == .Dir { 3 } else { 4 }
+                out.push_bytes(head)
+                out.push_bytes(list[i].name)
+            }
+            let n = std.num.min(out.len(), c)
+            h.vm.put(b, out.view_of()[..n])
+            let at = h.vm.arg(4)
+            h.vm.set_u32(at, n.to_u32())
+            0
+        }
+        "proc_exit" => { h.vm.fuel = 0; 0 }
+        "adapter_close_badfd" => 0
+        _ => ENOSYS
+    }
+}
+
+/// A GitHub release, from the API's JSON.
+pub fn parse_release(text: str) -> Option<ReleaseInfo> {
+    let doc = std.json.decode_value_bytes(text, 32) ?? return .None
+    if doc is .List(items) { if items.len() == 0 { return .None }; doc = items.get(0).clone() }
+    let version = json_str(doc, "tag_name")
+    if version.len() == 0 { return .None }
+    let out: Vec<(str, str)> = []
+    if doc.get_view("assets") is .Some(a) {
+        if a is .List(items) { for i in 0..items.len() { out.push((json_str(items.get(i), "name"), json_str(items.get(i), "browser_download_url"))) } }
+    }
+    .Some(ReleaseInfo { version, assets: out })
+}

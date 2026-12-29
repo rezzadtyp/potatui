@@ -1,0 +1,73 @@
+namespace potatui
+
+/// The app over an in-memory project, driven by events and read back from drawn cells.
+struct Rig { app: App, grid: terminal.Grid, now: u64 = 10_000 }
+
+fn rig() -> Rig needs { std.sys.Fs } {
+    std.sys.Fs.make_dir_all("/p/src/deep") ?? ()
+    for (path, body) in [
+        ("/p/README.md", "# Demo\nneedle here\n"), ("/p/src/main.rs", "fn main() {\n    let total = 1;\n    print(total);\n}\n")
+        ("/p/src/deep/lib.rs", "// a Needle\npub fn lib() {}\n")
+    ] { std.sys.write_text(path, body) ?? () }
+    Rig { app: App.new("/p", 100, 30), grid: terminal.new_grid(100, 30) }
+}
+
+fn Rig.paint(mut r: Rig) { r.app.draw(mut r.grid) }
+
+fn Rig.line(r: Rig, y: u64) -> str {
+    let s = ""
+    for x in 0..r.grid.cols { s.push(terminal.cell_text(r.grid, x, y)) }
+    s
+}
+
+fn Rig.screen(mut r: Rig) -> str {
+    r.paint()
+    let s = ""
+    for y in 0..r.grid.rows { s.push(r.line(y)); s.push("\n") }
+    s
+}
+
+/// The cell where `needle` starts.
+fn Rig.find(mut r: Rig, needle: str) -> (u64, u64) {
+    r.paint()
+    for y in 0..r.grid.rows {
+        let row = r.line(y)
+        if row.contains(needle) { let at = row.find(needle) ?? 0; return (row[..at].str_width(), y) }
+    }
+    assert needle == "nowhere on the screen"
+    (0, 0)
+}
+
+fn Rig.mouse(mut r: Rig, kind: u8, button: u8, x: u64, y: u64, mods: u8) needs { std.sys.Fs, Clipboard } {
+    r.paint()
+    r.app.handle(.Mouse { kind, button, x, y, mods }, r.now)
+    r.now += 10
+}
+
+fn Rig.click(mut r: Rig, x: u64, y: u64) needs { std.sys.Fs, Clipboard } {
+    r.now += 1000
+    r.mouse(terminal.MOUSE_PRESS, 0, x, y, 0)
+    r.mouse(terminal.MOUSE_RELEASE, 0, x, y, 0)
+}
+
+fn Rig.click_on(mut r: Rig, s: str) needs { std.sys.Fs, Clipboard } { let (x, y) = r.find(s); r.click(x, y) }
+
+fn Rig.drag(mut r: Rig, from: (u64, u64), to: (u64, u64)) needs { std.sys.Fs, Clipboard } {
+    r.now += 1000
+    r.mouse(terminal.MOUSE_PRESS, 0, from.0, from.1, 0)
+    r.mouse(terminal.MOUSE_DRAG, 0, to.0, to.1, 0)
+    r.mouse(terminal.MOUSE_RELEASE, 0, to.0, to.1, 0)
+}
+
+fn Rig.key(mut r: Rig, code: u32, mods: u8) needs { std.sys.Fs, Clipboard } {
+    r.app.handle(.Key { code, mods, key: 0 }, r.now)
+    r.now += 10
+}
+
+fn Rig.typing(mut r: Rig, s: str) needs { std.sys.Fs, Clipboard } { for c in s.chars() { r.key(c, 0) } }
+
+fn Rig.ctrl(mut r: Rig, c: u32) needs { std.sys.Fs, Clipboard } { r.key(c, terminal.MOD_CTRL) }
+
+fn Rig.text(r: Rig) -> str { if r.app.current() is .Some(t) { r.app.tabs[t].text() } else { "" } }
+
+fn Rig.main(mut r: Rig) needs { std.sys.Fs, Clipboard } { r.click_on("▸ src"); r.click_on("main.rs") }

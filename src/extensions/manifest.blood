@@ -1,0 +1,101 @@
+/// What an extension declares: its manifest and its languages.
+namespace potatui
+
+pub struct Bracket { pub open: str, pub close: str }
+
+/// A language from an extension's `languages/*/config.toml`.
+pub struct Language {
+    pub name: str
+    pub grammar: str
+    pub suffixes: Vec<str>
+    pub comment: str
+    pub brackets: Vec<Bracket>
+    pub highlights: str
+    pub indents: str
+    /// Lines that match this are followed by a deeper one.
+    pub deeper: str = ""
+    /// The compiled grammar, or "" when the extension brings none.
+    pub grammar_file: str = ""
+}
+
+/// What an extension's code may do. Each starts off as its default and the user can change it.
+@derive(Copy, Eq)
+pub enum Capability { Exec, Download, Npm }
+
+pub struct Manifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub about: str
+    pub themes: Vec<str>
+    pub languages: Vec<str>
+    pub snippets: Vec<str>
+    pub grammars: Vec<str>
+    pub servers: Vec<(str, Vec<str>)>
+    pub slash_commands: Vec<str>
+}
+
+@derive(Show)
+pub struct BadExtension { pub why: str }
+
+priv fn strings(v: Option<Vec<toml.Value>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in v ?? [] { if x is .Str(s) { out.push(s.clone()) } }
+    out
+}
+
+priv fn table_keys(v: Option<toml.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Some(t) { if t is .Table(es) { for e in es { out.push(e.key.clone()) } } }
+    out
+}
+
+pub fn parse_manifest(text: str) -> Manifest fails { BadExtension } {
+    let doc = try { toml.parse(text)? } catch { e => fail BadExtension { why: "extension.toml line ${e.line}: ${e.msg}" } }
+    let id = doc.get_str("id") ?? fail BadExtension { why: "extension.toml has no id" }
+    if id.len() == 0 || id.contains("/") || id.contains("..") { fail BadExtension { why: "bad extension id" } }
+    let snippets = strings(doc.get_array("snippets"))
+    if doc.get_str("snippets") is .Some(s) { snippets.push(s) }
+    let servers: Vec<(str, Vec<str>)> = []
+    if doc.get_table("language_servers") is .Some(t) {
+        for key in table_keys(.Some(t.clone())) {
+            let .Some(s) = t.get_table(key) else { continue }
+            let langs = strings(s.get_array("languages"))
+            if s.get_str("language") is .Some(l) { langs.push(l) }
+            servers.push((key.clone(), move langs))
+        }
+    }
+    Manifest {
+        name: doc.get_str("name") ?? id.clone()
+        id
+        version: doc.get_str("version") ?? ""
+        about: doc.get_str("description") ?? ""
+        themes: strings(doc.get_array("themes"))
+        languages: strings(doc.get_array("languages"))
+        snippets
+        grammars: table_keys(doc.get_table("grammars"))
+        servers
+        slash_commands: table_keys(doc.get_table("slash_commands"))
+    }
+}
+
+pub fn parse_language(text: str) -> Language fails { BadExtension } {
+    let doc = try { toml.parse(text)? } catch { e => fail BadExtension { why: "config.toml line ${e.line}: ${e.msg}" } }
+    let brackets: Vec<Bracket> = []
+    for b in doc.get_array("brackets") ?? [] {
+        if b.get_bool("close") ?? false {
+            brackets.push(Bracket { open: b.get_str("start") ?? "", close: b.get_str("end") ?? "" })
+        }
+    }
+    let comments = strings(doc.get_array("line_comments"))
+    Language {
+        name: doc.get_str("name") ?? ""
+        grammar: doc.get_str("grammar") ?? ""
+        suffixes: strings(doc.get_array("path_suffixes"))
+        comment: comments.get_cloned(0) ?? ""
+        brackets
+        highlights: ""
+        indents: ""
+        deeper: doc.get_str("increase_indent_pattern") ?? ""
+    }
+}

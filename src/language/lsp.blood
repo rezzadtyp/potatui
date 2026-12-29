@@ -1,0 +1,305 @@
+/// The language server protocol.
+namespace potatui
+
+/// The program that serves a language, as an argument list; empty when there is none.
+pub fn server_for(path: str) -> Vec<str> {
+    match language_of(path) {
+        "blood" => ["blood", "lsp"]
+        "rs" => ["rust-analyzer"]
+        "c" | "h" | "cc" | "cpp" | "hpp" => ["clangd", "--log=error"]
+        "go" => ["gopls"]
+        "py" => ["pyright-langserver", "--stdio"]
+        "ts" | "tsx" | "js" | "jsx" => ["typescript-language-server", "--stdio"]
+        "lua" => ["lua-language-server"]
+        "zig" => ["zls"]
+        "toml" => ["taplo", "lsp", "stdio"]
+        _ => []
+    }
+}
+
+struct Doc { path: str, version: u64 }
+struct Ask { id: u64, method: str }
+
+/// A language client that turns bytes into app changes. The host moves the bytes.
+pub struct Lsp {
+    pub argv: Vec<str> = []
+    pub ready: bool = false
+    /// The kind of file an extension's server is for.
+    pub kind: str = ""
+    priv root: str = ""
+    priv next: u64 = 1
+    priv input: Vec<u8> = []
+    pub out: Vec<u8> = []
+    priv docs: Vec<Doc> = []
+    priv asks: Vec<Ask> = []
+    /// Requests made before the server was ready.
+    priv early: Vec<Job> = []
+    priv busy: u64 = 0
+}
+
+pub fn quoted(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    std.json.push_str(mut b, s)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+pub fn uri_of(path: str) -> str {
+    let out = "file://"
+    for c in std.bytes.of_str(path) {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.' || c == '~'
+        if plain { out.push_byte(c) } else { out.push("%"); out.push(std.text.to_hex([c])) }
+    }
+    out
+}
+
+pub fn path_of(uri: str) -> str {
+    let s = if uri.starts_with("file://") { uri[7..].clone() } else { uri.clone() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            let b = std.text.from_hex(s[i + 1..i + 3]) ?? []
+            if b.len() == 1 { out.push(b[0]); i += 3; continue }
+        }
+        out.push(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn Lsp.send(mut l: Lsp, body: str) {
+    let full = "{\"jsonrpc\":\"2.0\",$body}"
+    l.out.push_bytes("Content-Length: ${full.len()}\r\n\r\n$full")
+}
+
+priv fn Lsp.ask(mut l: Lsp, method: str, params: str) {
+    let id = l.next
+    l.next += 1
+    l.asks.push(Ask { id, method: method.clone() })
+    l.send("\"id\":$id,\"method\":${quoted(method)},\"params\":$params")
+}
+
+/// `options` is the JSON the server gets as its initialization options.
+pub fn Lsp.start(argv: Vec<str>, root: str, options: str = "null") -> Lsp {
+    let l = Lsp { argv: argv.clone(), root: root.clone() }
+    let uri = quoted(uri_of(root))
+    l.ask("initialize", "{\"processId\":null,\"rootUri\":$uri,\"initializationOptions\":$options,\"workspaceFolders\":[{\"uri\":$uri,\"name\":\"root\"}],\"capabilities\":{\"window\":{\"workDoneProgress\":true},\"workspace\":{\"configuration\":true,\"workspaceFolders\":true},\"textDocument\":{\"synchronization\":{},\"publishDiagnostics\":{},\"hover\":{\"contentFormat\":[\"plaintext\"]},\"definition\":{},\"rename\":{},\"completion\":{\"completionItem\":{\"snippetSupport\":false}}}}}")
+    l
+}
+
+pub fn Lsp.covers(l: Lsp, a: App, path: str) -> bool { if l.kind.len() > 0 { language_of(path) == l.kind } else { a.server_of(path) == l.argv } }
+
+/// Tells the server about opened and changed buffers it serves.
+pub fn Lsp.sync(mut l: Lsp, a: App) {
+    if !l.ready { return }
+    for b in a.tabs {
+        if b.path.len() == 0 || !l.covers(a, b.path) { continue }
+        let uri = quoted(uri_of(b.path))
+        let at = l.docs.find_index { d => d.path == b.path }
+        if at is .Some(i) {
+            if l.docs[i].version != b.version {
+                l.docs[i].version = b.version
+                l.send("\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":${b.version}},\"contentChanges\":[{\"text\":${quoted(b.text())}}]}")
+            }
+        } else {
+            l.docs.push(Doc { path: b.path.clone(), version: b.version })
+            l.send("\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":${quoted(language_id(b.path))},\"version\":${b.version},\"text\":${quoted(b.text())}}}")
+        }
+    }
+    let gone: Vec<str> = []
+    for d in l.docs { if a.tabs.find_index({ b => b.path == d.path }) is .None { gone.push(d.path.clone()) } }
+    for p in gone {
+        l.docs.retain { d => d.path != p }
+        l.send("\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":${quoted(uri_of(p))}}}")
+    }
+}
+
+priv fn language_id(path: str) -> str {
+    match language_of(path) { "rs" => "rust", "py" => "python", "js" => "javascript", "ts" => "typescript", "h" => "c", "cc" | "hpp" => "cpp", _ => language_of(path) }
+}
+
+pub fn Lsp.request(mut l: Lsp, a: App, j: Job) {
+    if !l.ready { l.early.push(j.clone()); return }
+    l.sync(a)
+    if j is .LspRequest { method, path, line, col, extra } {
+        let more = if method == "textDocument/rename" { ",\"newName\":${quoted(extra)}" } else { "" }
+        l.ask(method, "{\"textDocument\":{\"uri\":${quoted(uri_of(path))}},\"position\":{\"line\":$line,\"character\":$col}$more}")
+    }
+}
+
+/// Takes bytes from the server and applies every whole message.
+pub fn Lsp.feed(mut l: Lsp, mut a: App, bytes: [u8], now: u64) needs { std.sys.Fs, Clipboard } {
+    l.input.push_bytes(bytes)
+    loop {
+        let head = std.text.from_utf8_lossy(l.input.view_of()[..std.num.min(l.input.len(), 256)])
+        let end = head.find("\r\n\r\n") ?? return
+        let at = head.find("Content-Length: ") ?? { l.input = []; return }
+        let stop = head.find_from("\r\n", at) ?? end
+        let n = std.num.parse_u64(head[at + 16..stop].trim()) ?? { l.input = []; return }
+        if l.input.len() < end + 4 + n { return }
+        let body = l.input.view_of()[end + 4..end + 4 + n].to_vec()
+        l.input = l.input.view_of()[end + 4 + n..].to_vec()
+        try {
+            let v = std.json.decode_value_bytes(body, 128)?
+            l.message(mut a, v, now)
+        } catch { _ => a.say("The language server sent bad JSON") }
+    }
+}
+
+priv fn at_path(v: std.json.Value, keys: [str]) -> std.json.Value {
+    let cur = v.clone()
+    for k in keys { cur = cur.get(k) ?? return .Null }
+    cur
+}
+
+priv fn num(v: std.json.Value, keys: [str]) -> u64 { at_path(v, keys).as_u64() ?? 0 }
+
+priv fn list(v: std.json.Value) -> Vec<std.json.Value> {
+    if v is .List(items) { [items.get(i).clone() for i in 0..items.len()] } else { [] }
+}
+
+priv fn Lsp.message(mut l: Lsp, mut a: App, v: std.json.Value, now: u64) needs { std.sys.Fs, Clipboard } {
+    let method = json_str(v, "method")
+    if method.len() > 0 {
+        // A request from the server needs an answer, or some servers stop.
+        if v.get_view("id") is .Some(id) {
+            let raw = if id.as_str() is .Some(s) { quoted(s) } else { "${id.as_u64() ?? 0}" }
+            let n = list(at_path(v, ["params", "items"])).len()
+            let result = if method == "workspace/configuration" { "[${std.text.join(["null" for _ in 0..n], ",")}]" } else { "null" }
+            l.send("\"id\":$raw,\"result\":$result")
+        }
+        if method == "textDocument/publishDiagnostics" { publish(mut a, at_path(v, ["params"])) }
+        if method == "$$/progress" {
+            let kind = json_str(at_path(v, ["params", "value"]), "kind")
+            if kind == "begin" { l.busy += 1 } else if kind == "end" { l.busy = less(l.busy, 1) }
+            a.lsp_status = if l.busy > 0 { "Busy" } else { "Idle" }
+        }
+        return
+    }
+    let id = num(v, ["id"])
+    let .Some(k) = l.asks.find_index({ q => q.id == id }) else { return }
+    let asked = l.asks[k].method.clone()
+    let _ = try l.asks.remove(k)
+    let result = at_path(v, ["result"])
+    if v.get_view("error") is .Some(e) { a.say("Language server: ${json_str(e, "message")}"); return }
+    match asked {
+        "initialize" => {
+            l.ready = true
+            a.lsp_status = "Idle"
+            l.send("\"method\":\"initialized\",\"params\":{}")
+            l.sync(a)
+            let early = std.mem.take(mut l.early)
+            for j in early { l.request(a, j) }
+        }
+        "textDocument/definition" => {
+            let first = if result is .List(_) { list(result).get_cloned(0) ?? .Null } else { result }
+            let uri = json_str(first, "uri")
+            let range = at_path(first, ["range"])
+            if uri.len() == 0 { uri = json_str(first, "targetUri"); range = at_path(first, ["targetSelectionRange"]) }
+            if uri.len() == 0 { a.say("No definition found"); return }
+            goto(mut a, path_of(uri), num(range, ["start", "line"]), num(range, ["start", "character"]))
+        }
+        "textDocument/hover" => {
+            let c = at_path(result, ["contents"])
+            let text = c.as_str() ?? json_str(c, "value")
+            if text.len() == 0 { a.say("Nothing to show here") } else { a.hover = .Some(Hover { text: text.trim(), line: 0, col: 0 }) }
+        }
+        "textDocument/completion" => complete(mut a, if result is .List(_) { list(result) } else { list(at_path(result, ["items"])) })
+        "textDocument/rename" => rename(mut a, result, now)
+        _ => ()
+    }
+}
+
+priv fn goto(mut a: App, path: str, line: u64, units: u64) needs { std.sys.Fs } {
+    if !a.open(path) { return }
+    let .Some(t) = a.current() else { return }
+    let col = byte_of_utf16(a.tabs[t].rope.line_text(line), units)
+    a.jump(path, line, col)
+}
+
+priv fn publish(mut a: App, p: std.json.Value) {
+    let path = path_of(json_str(p, "uri"))
+    a.problems.retain { q => q.path != path }
+    let tab = a.tabs.find_index { b => b.path == path }
+    for d in list(at_path(p, ["diagnostics"])) {
+        let line = num(d, ["range", "start", "line"])
+        let text = if tab is .Some(t) { a.tabs[t].rope.line_text(line) } else { "" }
+        let col = byte_of_utf16(text, num(d, ["range", "start", "character"]))
+        let end = if num(d, ["range", "end", "line"]) == line { byte_of_utf16(text, num(d, ["range", "end", "character"])) } else { text.len() }
+        let msg = json_str(d, "message")
+        a.problems.push(Problem {
+            path: path.clone(), line, col, end_col: end
+            severity: std.num.max(num(d, ["severity"]), 1), text: msg.replace("\n", " ")
+        })
+    }
+}
+
+/// Offers the items that match the word being typed, best first.
+priv fn complete(mut a: App, items: Vec<std.json.Value>) {
+    let .Some(t) = a.current() else { return }
+    let (from, to) = a.tabs[t].word_before()
+    let word = a.tabs[t].rope.text(from, to)
+    let names: Vec<str> = []
+    for i in items { names.push(json_str(i, "label").trim()) }
+    let m = fuzzy.Matcher.new(.Smart)
+    let out: Vec<Item> = []
+    for r in m.rank_lines(word, names, 50, .Fuzzy) {
+        let insert = json_str(items[r.index], "insertText")
+        let edit = json_str(at_path(items[r.index], ["textEdit"]), "newText")
+        let value = if edit.len() > 0 { edit } else if insert.len() > 0 { insert } else { names[r.index].clone() }
+        out.push(Item { label: names[r.index].clone(), detail: json_str(items[r.index], "detail"), value })
+    }
+    if out.len() == 0 { a.say("No suggestions"); return }
+    a.palette = .Some(Palette { kind: .Completions, items: move out })
+}
+
+/// Applies a workspace edit to open buffers, opening files that are not. Nothing is saved.
+priv fn rename(mut a: App, r: std.json.Value, now: u64) needs { std.sys.Fs } {
+    let files: Vec<(str, Vec<std.json.Value>)> = []
+    let changes = at_path(r, ["changes"])
+    if changes is .Object { keys, values } { for i in 0..keys.len() { files.push((path_of(keys.get(i)), list(values.get(i)))) } }
+    for d in list(at_path(r, ["documentChanges"])) {
+        files.push((path_of(json_str(at_path(d, ["textDocument"]), "uri")), list(at_path(d, ["edits"]))))
+    }
+    let back = a.shown[a.pane]
+    let count: u64 = 0
+    let old = ""
+    for (path, edits) in files {
+        if !a.open(path) { continue }
+        let .Some(t) = a.current() else { continue }
+        let spots: Vec<(u64, u64, str)> = []
+        for e in edits {
+            let ends: Vec<u64> = []
+            for side in ["start", "end"] {
+                let line = num(e, ["range", side.clone(), "line"])
+                ends.push(a.tabs[t].rope.line_start(line) + byte_of_utf16(a.tabs[t].rope.line_text(line), num(e, ["range", side.clone(), "character"])))
+            }
+            spots.push((ends[0], ends[1], json_str(e, "newText")))
+        }
+        // From the end back, so earlier offsets stay true.
+        spots.sort_by { x, y => y.0.cmp(x.0) }
+        if spots.len() > 0 { old = a.tabs[t].rope.text(spots[0].0, spots[0].1) }
+        for (from, to, text) in spots { a.tabs[t].replace(from, to, text, now, false); count += 1 }
+    }
+    if back < a.tabs.len() { a.shown[a.pane] = back }
+    a.say("Renamed: $count in ${files.len()} file(s). Save to keep it.")
+    // A server without a project index leaves out files that are not open. Show what it missed.
+    if old.len() == 0 { return }
+    let kept = (a.query.clone(), a.side)
+    a.query = old.clone()
+    a.search()
+    a.found.retain { f => files.find_index({ x => x.0 == f.path }) is .None && has_word(f.text, old) }
+    if a.found.len() == 0 { a.query = kept.0; return }
+    a.show_side(.Search)
+    a.say("Renamed: $count in ${files.len()} file(s). ${a.found.len()} line(s) in other files still say $old.")
+}
+
+priv fn has_word(text: str, word: str) -> bool {
+    let from: u64 = 0
+    loop {
+        let at = text.find_from(word, from) ?? return false
+        let end = at + word.len()
+        if !(at > 0 && is_word(text.byte(at - 1))) && !(end < text.len() && is_word(text.byte(end))) { return true }
+        from = end
+    }
+}

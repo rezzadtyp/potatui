@@ -1,0 +1,67 @@
+/// The shells of the terminal panel.
+namespace potatui
+
+/// A shell's screen. Its process belongs to the host loop, which knows it by `id`.
+pub struct Shell { pub id: str, pub screen: vt.Terminal, pub on: bool = false }
+
+/// Whether keys go to a shell.
+pub fn App.in_shell(a: App) -> bool { a.focus == .Drawer && a.drawer_open && a.drawer_tab == .Terminal }
+
+pub fn App.new_shell(mut a: App) {
+    a.shells_made += 1
+    let id = "${a.shells_made}"
+    let r = a.shell_area()
+    a.shells.push(Shell { id: id.clone(), screen: vt.Terminal.new(std.num.max(r.h, 1), std.num.max(r.w, 2)) })
+    a.shell_at = a.shells.len() - 1
+    a.jobs.push(.OpenTerminal(id))
+}
+
+pub fn App.close_shell(mut a: App, i: u64) {
+    if i >= a.shells.len() { a.say("No terminal is open"); return }
+    let id = a.shells[i].id.clone()
+    a.jobs.push(.CloseTerminal(id.clone()))
+    a.shell_ended(id)
+}
+
+/// Forgets a shell that has ended. The last one takes the drawer with it.
+pub fn App.shell_ended(mut a: App, id: str) {
+    let i = a.shells.find_index({ s => s.id == id }) ?? return
+    let _ = try a.shells.remove(i)
+    if a.shell_at > i || a.shell_at >= a.shells.len() { a.shell_at = less(a.shell_at, 1) }
+    if a.shells.len() == 0 && a.drawer_tab == .Terminal {
+        a.drawer_open = false
+        if a.focus == .Drawer { a.focus = .Editor }
+    }
+}
+
+fn App.step_shell(mut a: App, forward: bool) {
+    let n = a.shells.len()
+    if n == 0 { a.say("No terminal is open"); return }
+    a.shell_at = (a.shell_at + if forward { 1 } else { n - 1 }) % n
+    a.show_drawer(.Terminal)
+    a.focus = .Drawer
+}
+
+/// Moves the drawer beside the code, or below it again. Opens the terminal if nothing is open.
+pub fn App.toggle_beside(mut a: App) {
+    if !a.drawer_open { a.show_drawer(.Terminal); a.focus = .Drawer; a.drawer_right = true }
+    else { a.drawer_right = !a.drawer_right }
+    if a.drawer_right && a.layout().drawer_edge.w == 0 { a.say("The window is too narrow for side by side") }
+}
+
+/// The columns that the buttons for the shells take.
+pub fn App.shell_tabs_width(a: App) -> u64 {
+    let n: u64 = 4
+    for i in 0..a.shells.len() { n += "${i + 1}".len() + 4 }
+    n
+}
+
+/// Where the shown shell's cells are. The shells' buttons take a row of their own when the header has no room.
+pub fn App.shell_area(a: App) -> Rect {
+    let r = a.layout().drawer
+    let above: u64 = if a.shell_tabs_fit(r.w) { 1 } else { 2 }
+    Rect { x: r.x + 1, y: r.y + above, w: less(r.w, 2), h: less(r.h, above) }
+}
+
+/// Tabs, room for a count of problems, and two buttons take 40 columns of the header.
+pub fn App.shell_tabs_fit(a: App, w: u64) -> bool { w >= 40 + a.shell_tabs_width() }

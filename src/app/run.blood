@@ -1,0 +1,147 @@
+/// Carries out commands by their id, from a key, a menu or the palette.
+namespace potatui
+
+pub fn App.install(mut a: App, id: str) {
+    let version = ""
+    for e in a.ext.results { if e.id == id { version = e.version.clone() } }
+    a.jobs.push(.InstallExtension { id: id.trim(), version })
+    a.say("Installing $id...")
+}
+
+pub fn App.run(mut a: App, id: str, now: u64) needs { std.sys.Fs, Clipboard } {
+    let t = a.current()
+    if id != "pane::CloseActiveItem" && id != "zed::Quit" { a.sure = false }
+    match id {
+        "workspace::Save" => a.save(now)
+        "workspace::NewFile" => if a.in_files() { a.ask_new(.NewFile) } else {
+            a.tabs.push(Buffer.new("", ""))
+            a.shown[a.pane] = a.tabs.len() - 1
+            a.focus = .Editor
+        }
+        "project_panel::NewFile" => a.ask_new(.NewFile)
+        "project_panel::NewDirectory" => a.ask_new(.NewFolder)
+        "project_panel::Rename" => a.ask_change(.RenameFile)
+        "project_panel::MoveTo" => a.ask_change(.MoveFile)
+        "project_panel::Delete" => a.ask_change(.DeleteFile)
+        "pane::CloseActiveItem" => if t is .Some(i) { a.close_tab(i) }
+        "zed::Quit" => {
+            let dirty = a.tabs.find_index({ b => b.is_dirty() }) is .Some(_)
+            if dirty && !a.sure { a.sure = true; a.say("There are unsaved changes. Quit again to discard them.") } else { a.quit = true }
+        }
+        "pane::CloseOtherItems" => a.close_tabs(0, t)
+        "pane::CloseItemsToTheRight" => if t is .Some(i) { a.close_tabs(i + 1, .None) }
+        "pane::CloseAllItems" => a.close_tabs(0, .None)
+        "workspace::CopyPath" => if a.subject() is .Some(p) { a.copy_out(p) }
+        "workspace::CopyRelativePath" => if a.subject() is .Some(p) { let short = a.relative(p); a.copy_out(short) }
+        "editor::Undo" => if t is .Some(i) { if !a.tabs[i].undo() { a.say("Nothing to undo") } }
+        "editor::Redo" => if t is .Some(i) { if !a.tabs[i].redo() { a.say("Nothing to redo") } }
+        "editor::SwitchUndoBranch" => if t is .Some(i) {
+            let ok = a.tabs[i].switch_branch()
+            a.say(if ok { "Redo now follows the other branch" } else { "There is only one branch here" })
+        }
+        "editor::Cut" => a.copy_text(true, now)
+        "editor::Copy" => a.copy_text(false, now)
+        "editor::Paste" => {
+            let text = Clipboard.read_text() ?? a.clip.clone()
+            a.paste(text, now)
+        }
+        "editor::SelectAll" => if t is .Some(i) { let n = a.tabs[i].rope.len(); a.tabs[i].select(0, n) }
+        "editor::SelectLine" => if t is .Some(i) { a.select_line(i) }
+        "editor::ToggleComments" => if t is .Some(i) {
+            let prefix = a.ext.comment_for(a.tabs[i].path)
+            a.tabs[i].toggle_prefix(prefix, now)
+        }
+        "editor::GoToDefinition" => a.ask_lsp("textDocument/definition", "")
+        "editor::Hover" => a.ask_lsp("textDocument/hover", "")
+        "editor::ShowCompletions" => a.ask_lsp("textDocument/completion", "")
+        "editor::Rename" => if t is .Some(i) {
+            let (x, y) = a.tabs[i].word_at(a.tabs[i].cursor)
+            let word = a.tabs[i].rope.text(x, y)
+            a.show_palette(.Rename, word)
+        }
+        "file_finder::Toggle" => a.show_palette(.Files, "")
+        "command_palette::Toggle" => a.show_palette(.Commands, "")
+        "go_to_line::Toggle" => a.show_palette(.Files, ":")
+        "theme_selector::Toggle" => a.show_palette(.Themes, "")
+        "theme::ToggleTransparency" => a.toggle_clear(now)
+        "icon_theme_selector::Toggle" => a.show_palette(.Icons, "")
+        "zed::OpenSettings" => a.open_settings()
+        "extensions::InstallDevExtension" => { let root = a.root.clone(); a.show_palette(.DevExtension, root) }
+        "pane::DeploySearch" => {
+            let word = if a.palette is .Some(p) { p.query.clone() } else { a.selected_word() }
+            // The same search again starts at the result shown last.
+            let at: Option<u64> = if word.len() == 0 || word == a.query { a.found_at } else { .None }
+            if word.len() == 0 { word = a.query.clone() }
+            a.show_palette(.Search, word)
+            a.fresh = word.len() > 0
+            if at is .Some(i) { if i < a.found.len() { a.found_at = at; a.pick_item(i) } }
+        }
+        "buffer_search::Deploy" => if t is .Some(i) {
+            let word = a.selected_word()
+            a.find_from = if a.tabs[i].selection() is .Some(s) { s.0 } else { a.tabs[i].cursor }
+            a.focus = .Editor
+            a.show_palette(.Find, word)
+            a.fresh = word.len() > 0
+        } else { a.say("Open a file to find in it, or press ${a.keymap.key_for("pane::DeploySearch")} for all files") }
+        "search::SelectNextMatch" => a.find_step(true, now)
+        "search::SelectPreviousMatch" => a.find_step(false, now)
+        "project_panel::ToggleFocus" => a.show_side(.Files)
+        "zed::Extensions" => a.show_side(.Extensions)
+        "workspace::ToggleLeftDock" => { a.side_open = !a.side_open; if !a.side_open { a.focus = .Editor } }
+        "terminal_panel::ToggleFocus" => {
+            if a.drawer_open && a.drawer_tab == .Terminal { a.drawer_open = false; a.focus = .Editor }
+            else { a.show_drawer(.Terminal); a.focus = .Drawer }
+        }
+        "workspace::NewTerminal" => { a.drawer_open = true; a.drawer_tab = .Terminal; a.focus = .Drawer; a.new_shell() }
+        "terminal::Close" => { let i = a.shell_at; a.close_shell(i) }
+        "terminal::Next" => a.step_shell(true)
+        "terminal::Previous" => a.step_shell(false)
+        "terminal_panel::ToggleSide" => a.toggle_beside()
+        "workspace::ToggleBottomDock" => if a.drawer_open { a.drawer_open = false; a.focus = .Editor } else { let k = a.drawer_tab; a.show_drawer(k) }
+        "diagnostics::Deploy" => a.show_drawer(.Problems)
+        "pane::SplitRight" => {
+            a.split = !a.split
+            a.shown[1] = a.shown[0]
+            a.pane = if a.split { 1 } else { 0 }
+        }
+        "pane::ActivateNextItem" => if a.in_shell() { a.step_shell(true) } else { a.step_tab(true) }
+        "pane::ActivatePreviousItem" => if a.in_shell() { a.step_shell(false) } else { a.step_tab(false) }
+        "pane::ActivateLastItem" => { let n = a.tabs.len(); a.show_tab(n) }
+        "pane::GoBack" => a.travel(false)
+        "pane::GoForward" => a.travel(true)
+        "editor::GoToDiagnostic" => a.step_problem(true)
+        "editor::GoToPreviousDiagnostic" => a.step_problem(false)
+        "project_search::NextResult" => a.step_found(true)
+        "project_search::PreviousResult" => a.step_found(false)
+        "workspace::ActivatePaneLeft" => a.go_area("left")
+        "workspace::ActivatePaneRight" => a.go_area("right")
+        "workspace::ActivatePaneUp" => a.go_area("up")
+        "workspace::ActivatePaneDown" => a.go_area("down")
+        "zed::OpenKeymap" => a.show_palette(.Keys, "")
+        "project_panel::RevealInFileManager" => a.reveal()
+        "task::Spawn" => { a.show_drawer(.Output); a.jobs.push(.Build) }
+        "lsp::Toggle" => {
+            a.lsp_paused = !a.lsp_paused
+            if a.lsp_paused { a.jobs.push(.LspStop); a.lsp_status = "Paused"; a.problems = [] }
+            else { a.lsp_status = "Idle"; if t is .Some(i) { a.jobs.push(.LspOpen(a.tabs[i].path.clone())) } }
+        }
+        "extensions::SuspendHost" => a.toggle_host()
+        _ => if id.starts_with(TAB_COMMAND) { a.show_tab(std.num.parse_u64(id[TAB_COMMAND.len()..]) ?? 0) }
+            else { a.say("Unknown command $id") }
+    }
+    if a.drag == .None { a.reveal_cursor() }
+}
+
+/// The selection, when it is text to search for: within one line.
+priv fn App.selected_word(a: App) -> str {
+    let .Some(t) = a.current() else { return "" }
+    let s = a.tabs[t].selected_text()
+    if s.contains("\n") { "" } else { s }
+}
+
+pub fn App.select_line(mut a: App, i: u64) {
+    let line = a.tabs[i].line()
+    let from = a.tabs[i].rope.line_start(line)
+    let to = a.tabs[i].rope.line_start(line + 1)
+    a.tabs[i].select(from, to)
+}

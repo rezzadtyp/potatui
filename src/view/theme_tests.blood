@@ -1,0 +1,26 @@
+namespace potatui
+
+priv fn part(v: u32) -> f64 { let x = (v & 255).to_f64() / 255.0; x * x }
+
+priv fn light(c: u32) -> f64 {
+    0.2126 * part(c >> 16) + 0.7152 * part(c >> 8) + 0.0722 * part(c)
+}
+
+priv fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (light(a), light(b))
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "themes: text can be read in every built-in theme" {
+    for t in built_in_themes() {
+        for back in [t.bg, t.panel, t.popup, t.bar] {
+            assert contrast(t.fg, back) > 7.0
+            assert contrast(t.muted, back) > 3.0
+            assert contrast(t.accent, back) > 3.0
+        }
+        assert contrast(t.fg, t.selection) > 4.0
+        for k in ["keyword", "string", "comment", "number", "type", "function", "property", "variable.parameter", "operator"] {
+            assert contrast(t.ink(k).rgb, t.bg) > 3.0
+        }
+    }
+}

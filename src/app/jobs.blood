@@ -1,0 +1,36 @@
+/// What the app asks of the world outside it.
+namespace potatui
+
+/// Work the core asks its host to do, because it needs a process, a socket or the terminal.
+@derive(Eq, Show)
+pub enum Job {
+    /// Put text on the clipboard through the terminal (OSC 52).
+    Osc52(str)
+    /// Start, or end, the shell with this id.
+    OpenTerminal(str)
+    CloseTerminal(str)
+    /// Bytes for the shown shell as they are; `TerminalInput` is pasted text.
+    TerminalRaw(Vec<u8>)
+    TerminalInput(str)
+    TerminalKey { code: u32, mods: u8, key: u32 }
+    ExtensionReadme { id: str, repository: str }
+    UninstallExtension(str)
+    InstallGithub(str)
+    Build
+    SearchExtensions(str)
+    InstallExtension { id: str, version: str }
+    LspOpen(str)
+    LspRequest { method: str, path: str, line: u64, col: u64, extra: str }
+    LspStop
+}
+
+/// The operating system's clipboard. The app keeps its own copy too, so it works without one.
+pub service Clipboard {
+    fn read_text() -> Option<str>;
+    fn write_text(text: str);
+}
+
+pub layer Clipboard.Null: Clipboard {
+    fn read_text() -> Option<str> { .None }
+    fn write_text(_text: str) {}
+}

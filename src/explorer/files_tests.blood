@@ -1,0 +1,176 @@
+namespace potatui
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+fn Rig.right_click(mut r: Rig, s: str) needs { std.sys.Fs, Clipboard } {
+    let (x, y) = r.find(s)
+    r.mouse(terminal.MOUSE_PRESS, 2, x, y, 0)
+    r.mouse(terminal.MOUSE_RELEASE, 2, x, y, 0)
+}
+
+fn Rig.erase(mut r: Rig, n: u64) needs { std.sys.Fs, Clipboard } { for _ in 0..n { r.key(terminal.KEY_BACKSPACE, 0) } }
+
+test "explorer: a new file goes to the folder that is chosen" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on("▸ src")
+        r.ctrl('n')
+        assert r.screen().contains("Create file src/")
+        r.typing("new.rs")
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/src/new.rs") && r.app.tabs[0].path == "/p/src/new.rs"
+        assert r.app.focus == .Editor && r.screen().contains("new.rs")
+        // From the editor ctrl-n is a blank tab, which asks for its place when saved.
+        r.ctrl('n')
+        r.typing("hello")
+        r.ctrl('s')
+        assert r.screen().contains("Save as src/")
+        r.typing("more/hello.txt")
+        r.key(terminal.KEY_ENTER, 0)
+        assert std.sys.Fs.read_text("/p/src/more/hello.txt")?.starts_with("hello")
+        assert !is_file("/p/untitled.txt") && r.app.tabs[1].path == "/p/src/more/hello.txt"
+    }
+}
+
+test "explorer: the empty part of the list is the project's folder" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on("▸ src")
+        r.click(5, 20)
+        r.ctrl('n')
+        r.typing("top.txt")
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/top.txt")
+        r.mouse(terminal.MOUSE_PRESS, 2, 5, 20, 0)
+        let s = r.screen()
+        assert s.contains("New Folder...") && !s.contains("Delete...")
+    }
+}
+
+test "explorer: ctrl-alt-n makes a folder and chooses it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on("▸ src")
+        r.key('n', terminal.MOD_CTRL | terminal.MOD_ALT)
+        r.typing("a/b")
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/src/a/b") && r.app.tree[r.app.tree_at].path == "/p/src/a/b"
+        r.ctrl('n')
+        assert r.screen().contains("Create file src/a/b/")
+    }
+}
+
+test "explorer: names in use or left out are refused and what was typed stays" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on("▸ src")
+        r.ctrl('n')
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.screen().contains("Type a name")
+        r.typing("main.rs")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.screen().contains("src/main.rs already exists") && r.screen().contains("Create file src/main.rs")
+        assert std.sys.Fs.read_text("/p/src/main.rs")?.starts_with("fn main")
+        r.key(terminal.KEY_ESCAPE, 0)
+        // A rename never replaces another file.
+        r.right_click("README.md")
+        r.click_on("Rename...")
+        r.erase(9)
+        r.typing("src/main.rs")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.toast.contains("already exists") && is_file("/p/README.md")
+        assert std.sys.Fs.read_text("/p/src/main.rs")?.starts_with("fn main")
+    }
+}
+
+test "explorer: renaming a folder keeps open folders, tabs, unsaved text and Go Back" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.typing("X")
+        r.click_on("▸ deep")
+        r.click_on("lib.rs")
+        r.app.focus = .Side
+        r.app.tree_at = 0
+        r.key(terminal.KEY_F1 + 1, 0)
+        assert r.screen().contains("Rename src to src")
+        r.erase(3)
+        r.typing("code")
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/code/deep/lib.rs") && !is_file("/p/src")
+        assert r.app.tabs[0].path == "/p/code/main.rs" && r.app.tabs[1].path == "/p/code/deep/lib.rs"
+        assert r.text().starts_with("// a Needle") && r.app.tabs[0].is_dirty()
+        assert r.app.tree.find_index({ x => x.path == "/p/code/deep/lib.rs" }) is .Some(_)
+        r.app.run("pane::GoBack", r.now)
+        assert r.app.tabs.len() == 2 && r.app.shown[0] == 0
+        // The kernel's report of the move is not another program's change.
+        r.app.relocate("/p/code/main.rs", "/p/code/start.rs", r.now)
+        r.app.disk_changed(true, ["/p/code/start.rs"], r.now + 100)
+        assert !r.app.toast.contains("changed on disk")
+        r.ctrl('s')
+        assert std.sys.Fs.read_text("/p/code/start.rs")?.starts_with("Xfn main") && !is_file("/p/code/main.rs")
+    }
+}
+
+test "explorer: a file moves to a folder from the list" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.right_click("README.md")
+        r.click_on("Move to Folder...")
+        assert !r.screen().contains("  ./")
+        r.typing("deep")
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/src/deep/README.md") && !is_file("/p/README.md")
+        assert r.app.tree[r.app.tree_at].path == "/p/src/deep/README.md"
+        // A folder cannot go into itself, so it is not offered.
+        r.app.focus = .Side
+        r.app.tree_at = 0
+        r.typing("m")
+        assert r.app.folders.len() == 0
+        r.key(terminal.KEY_ESCAPE, 0)
+        assert !r.app.relocate("/p/src", "/p/src/deep/src", r.now) && is_file("/p/src/main.rs")
+    }
+}
+
+test "explorer: dragging a row moves it, and a click still opens it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let from = r.find("README.md")
+        let to = r.find("▸ src")
+        r.drag(from, (from.0 + 1, from.1))
+        assert r.app.tabs.len() == 1
+        r.drag(from, to)
+        assert is_file("/p/src/README.md") && r.app.tabs[0].path == "/p/src/README.md"
+        // Down onto the empty part puts it back in the project's folder.
+        let row = r.app.tree.find_index({ x => x.name == "README.md" }) ?? 99
+        r.drag((8, 2 + row), (8, 20))
+        assert is_file("/p/README.md")
+        // Let go over the editor, nothing moves.
+        r.drag(r.find("▾ src"), (60, 10))
+        assert is_file("/p/src/main.rs") && r.app.drag == .None
+    }
+}
+
+test "explorer: delete asks first, closes the tab and keeps unsaved work" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.typing("X")
+        r.click_on("▸ deep")
+        r.click_on("lib.rs")
+        r.right_click("▾ src")
+        r.click_on("Delete...")
+        assert r.screen().contains("Delete src") && r.screen().contains("cannot be undone")
+        r.key(terminal.KEY_ESCAPE, 0)
+        assert is_file("/p/src/main.rs")
+        r.key(terminal.KEY_DELETE, 0)
+        r.key(terminal.KEY_DOWN, 0)
+        r.key(terminal.KEY_ENTER, 0)
+        assert is_file("/p/src/main.rs")
+        r.key(terminal.KEY_DELETE, 0)
+        r.key(terminal.KEY_ENTER, 0)
+        assert !is_file("/p/src") && is_file("/p/README.md")
+        assert r.app.tabs.len() == 1 && r.app.tabs[0].text().starts_with("Xfn main")
+        assert r.app.toast.contains("still open")
+    }
+}

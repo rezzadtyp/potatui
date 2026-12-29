@@ -1,0 +1,56 @@
+/// One child process and the pipe or pseudo-terminal it talks through.
+namespace potatui
+
+@derive(Copy, Eq)
+enum Kind { Shell, Build, Lsp, Search, Download, Readme, Github, Guest }
+
+/// A child on a pseudo-terminal. A terminal gives every child a descriptor the loop can wait on.
+struct Proc {
+    kind: Kind
+    /// The extension a download is for.
+    id: str = ""
+    /// Bytes to send when the child will take them.
+    out: Vec<u8> = []
+    /// Set once the wrapper has turned off echo, so nothing sent comes back.
+    raw: bool = true
+    done: bool = false
+    pty: pty.Pty
+}
+
+/// Starts `argv` on a pseudo-terminal of the given size.
+priv fn launch(kind: Kind, id: str, argv: Vec<str>, cwd: str, rows: u64, cols: u64, env: Vec<(str, str)>) -> Proc needs { pty.PtySys } fails { std.sys.IoError } {
+    let opts = pty.SpawnOptions.new(pty.WinSize.new(std.num.max(rows, 1).to_u16(), std.num.max(cols, 1).to_u16()))
+    opts.cwd = cwd.clone()
+    let set: Vec<(str, str)> = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+    for e in env { set.push(e.clone()) }
+    opts.env = .Overlay { set }
+    let p = pty.Pty.spawn(argv[0], argv.slice(1, argv.len()), opts)?
+    Proc { kind, id: id.clone(), pty: move p }
+}
+
+priv const READY: u8 = 1
+
+fn Proc.close(move p: Proc) needs { pty.PtySys, std.os.Libc } {
+    let Proc { pty: h, .. } = p
+    let _ = h.kill_and_close()
+}
+
+/// Sends what the child has room for and reads what it has said.
+fn Proc.pump(mut p: Proc) -> Vec<u8> needs { pty.PtySys, std.os.Libc } {
+    if p.raw && p.out.len() > 0 {
+        let n = p.pty.write_some(p.out.view_of()[..std.num.min(p.out.len(), 2048)]) ?? 0
+        p.out = p.out.view_of()[n..].to_vec()
+    }
+    let got = std.bytes.Bytes.new()
+    for _ in 0..16 {
+        let n = try { p.pty.read_within(mut got, std.time.millis(0))? } catch { std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { p.done = true }; break } }
+        if n == 0 { break }
+    }
+    if p.pty.is_eof() { p.done = true }
+    let bytes = got.view_of().to_vec()
+    if !p.raw && bytes.len() > 0 {
+        for i in 0..bytes.len() { if bytes[i] == READY { p.raw = true; return bytes.view_of()[i + 1..].to_vec() } }
+        return []
+    }
+    bytes
+}

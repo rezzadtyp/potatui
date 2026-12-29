@@ -1,0 +1,72 @@
+namespace potatui
+
+test "phase 3: fuzzy finder opens a file" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.ctrl('p')
+        r.typing("dlib")
+        assert r.screen().contains("src/deep/lib.rs")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.tabs[0].path == "/p/src/deep/lib.rs"
+        r.ctrl('p')
+        r.typing(":2")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.tabs[0].line() == 1
+    }
+}
+
+test "phase 3: the command palette runs commands by key and by click" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.key('p', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+        r.typing("split editor")
+        r.click_on("View: Split Editor Right")
+        assert r.app.split && r.app.palette is .None
+        r.key(terminal.KEY_F1, 0)
+        r.typing("ext install dracula")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.jobs.contains(.InstallExtension { id: "dracula", version: "" })
+    }
+}
+
+test "shortcuts: alt-/ opens a list that filters, runs a command and closes" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.key('/', terminal.MOD_ALT)
+        let s = r.screen()
+        assert s.contains("Keyboard Shortcuts")
+        assert s.contains("Go Back")
+        assert s.contains("alt-left")
+        assert s.contains("Find in All Files ")
+        r.typing("toggle sidebar")
+        assert !r.screen().contains("Go Back")
+        r.key(terminal.KEY_ENTER, 0)
+        assert !r.app.side_open
+        assert r.app.palette is .None
+        r.key('/', terminal.MOD_ALT)
+        r.key('/', terminal.MOD_ALT)
+        assert r.app.palette is .None
+        r.click_on(" ? ")
+        assert r.screen().contains("Keyboard Shortcuts")
+        r.typing("sidebar")
+        r.click_on("Toggle Sidebar")
+        assert r.app.side_open
+    }
+}
+
+test "shortcuts: every row of the list can be reached at every size" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        for (cols, rows) in [(100u64, 30u64), (60, 20), (40, 10), (24, 9), (200, 60)] {
+            r.app.handle(.Resize { cols, rows }, r.now)
+            r.grid = terminal.new_grid(cols, rows)
+            r.app.show_palette(.Keys, "")
+            let n = r.app.keymap.shortcuts("").len()
+            for i in 0..n {
+                r.paint()
+                assert r.app.zones.find_index({ z => z.hit == .PaletteRow(i) }) is .Some(_)
+                r.key(terminal.KEY_DOWN, 0)
+            }
+        }
+    }
+}

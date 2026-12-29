@@ -1,0 +1,55 @@
+/// Go Back and Go Forward.
+namespace potatui
+
+/// Somewhere the cursor was, for Go Back.
+pub struct Place { pub path: str, pub line: u64, pub col: u64 }
+
+/// A move of this many lines within a file is one that Go Back returns from.
+priv const FAR: u64 = 10
+
+priv const MAX_PLACES: u64 = 100
+
+fn App.place(a: App) -> Option<Place> {
+    let .Some(t) = a.current() else { return .None }
+    if a.tabs[t].path.len() == 0 { return .None }
+    let line = a.tabs[t].line()
+    .Some(Place { path: a.tabs[t].path.clone(), line, col: a.tabs[t].cursor - a.tabs[t].rope.line_start(line) })
+}
+
+/// Remembers where the cursor was when it has gone to another file or far away in this one.
+pub fn App.track(mut a: App) {
+    // Matches passed while still typing are not places to go back to.
+    if a.palette is .Some(p) { if p.kind == .Find { return } }
+    let .Some(now) = a.place() else { return }
+    if a.here.clone() is .Some(old) {
+        if old.path != now.path || less(old.line, now.line) + less(now.line, old.line) >= FAR {
+            a.back.push(old.clone())
+            if a.back.len() > MAX_PLACES { let n = a.back.len(); a.back = a.back.slice(n - MAX_PLACES, n) }
+            a.ahead = []
+        }
+    }
+    a.here = .Some(now)
+}
+
+/// Keeps the remembered places on a file or folder that was moved.
+pub fn App.places_follow(mut a: App, from: str, to: str) {
+    for i in 0..a.back.len() { if path_after(a.back[i].path, from, to) is .Some(p) { a.back[i].path = p } }
+    for i in 0..a.ahead.len() { if path_after(a.ahead[i].path, from, to) is .Some(p) { a.ahead[i].path = p } }
+    if a.here.clone() is .Some(h) { if path_after(h.path, from, to) is .Some(p) { a.here = .Some(Place { path: p, line: h.line, col: h.col }) } }
+}
+
+/// Goes back to the last remembered place, or forward again.
+fn App.travel(mut a: App, forward: bool) needs { std.sys.Fs } {
+    let from = a.place()
+    // From an unnamed tab, or with every tab closed, back is the last file that was shown.
+    let to = if !forward && from is .None && a.here is .Some(_) { a.here.clone() } else {
+        let list = if forward { a.ahead.clone() } else { a.back.clone() }
+        let left = less(list.len(), 1)
+        if forward { a.ahead = a.ahead.slice(0, left) } else { a.back = a.back.slice(0, left) }
+        list.get_cloned(left)
+    }
+    let .Some(p) = to else { a.say(if forward { "Nowhere to go forward to" } else { "Nowhere to go back to" }); return }
+    if from is .Some(f) { if forward { a.back.push(f.clone()) } else { a.ahead.push(f.clone()) } }
+    a.jump(p.path, p.line, p.col)
+    a.here = a.place()
+}

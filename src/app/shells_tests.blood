@@ -1,0 +1,113 @@
+namespace potatui
+
+/// A shell on the screen with forty lines of output.
+priv fn busy_shell(mut r: Rig) needs { std.sys.Fs, Clipboard } {
+    r.app.run("terminal_panel::ToggleFocus", r.now)
+    r.app.shells[0].on = true
+    for i in 1..41 { r.app.shells[0].screen.feed("line$i\r\n") }
+}
+
+test "terminal: the wheel goes back through the output and down again" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        assert r.screen().contains("line40") && !r.screen().contains("line30 ")
+        let at = r.app.shell_area()
+        for _ in 0..3 { r.mouse(terminal.MOUSE_SCROLL_UP, 0, at.x + 2, at.y + 2, 0) }
+        assert r.app.shells[0].screen.primary.scroll_offset == 9
+        assert r.screen().contains("line24") && !r.screen().contains("line40")
+        // New output does not move what is being read.
+        r.app.shells[0].screen.feed("more\r\n")
+        assert r.screen().contains("line24") && !r.screen().contains("more")
+        for _ in 0..9 { r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, at.x + 2, at.y + 2, 0) }
+        assert r.app.shells[0].screen.primary.scroll_offset == 0
+        assert r.screen().contains("more")
+    }
+}
+
+test "terminal: shift and the page keys scroll, and the scrollbar can be dragged" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        r.app.jobs = []
+        r.key(terminal.KEY_HOME, terminal.MOD_SHIFT)
+        assert r.screen().contains("line1 ")
+        r.key(terminal.KEY_END, terminal.MOD_SHIFT)
+        assert r.screen().contains("line40")
+        r.key(terminal.KEY_PAGE_UP, terminal.MOD_SHIFT)
+        assert r.app.shells[0].screen.primary.scroll_offset == 9
+        assert r.app.jobs.len() == 0
+        let at = r.app.shell_area()
+        r.drag((at.x + at.w, at.y + 3), (at.x + at.w, at.y))
+        assert r.screen().contains("line1 ")
+        r.drag((at.x + at.w, at.y), (at.x + at.w, at.y + at.h - 1))
+        assert r.app.shells[0].screen.primary.scroll_offset == 0
+    }
+}
+
+test "terminal: a full-screen program gets the wheel and the page keys" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        let at = r.app.shell_area()
+        r.app.shells[0].screen.feed("\x1b[?1049h")
+        r.app.jobs = []
+        r.mouse(terminal.MOUSE_SCROLL_UP, 0, at.x, at.y, 0)
+        assert r.app.jobs == [Job.TerminalRaw(std.bytes.of_str("\x1b[A\x1b[A\x1b[A"))]
+        r.app.shells[0].screen.feed("\x1b[?1000h\x1b[?1006h")
+        r.app.jobs = []
+        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, at.x + 4, at.y + 1, 0)
+        assert r.app.jobs == [Job.TerminalRaw(std.bytes.of_str("\x1b[<65;5;2M"))]
+        r.app.jobs = []
+        r.key(terminal.KEY_PAGE_UP, terminal.MOD_SHIFT)
+        assert r.app.jobs.len() == 1
+    }
+}
+
+test "terminal: several shells, each with its own screen" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        busy_shell(mut r)
+        for _ in 0..2 { let (x, y) = r.find("×  + "); r.click(x + 3, y) }
+        assert r.app.shells.len() == 3 && r.app.shell_at == 2 && r.app.focus == .Drawer
+        for i in 1..3u64 { r.app.shells[i].on = true; r.app.shells[i].screen.feed("shell-$i") }
+        assert r.screen().contains("shell-2") && !r.screen().contains("shell-1")
+        r.ctrl(terminal.KEY_PAGE_UP)
+        assert r.screen().contains("shell-1")
+        r.ctrl(terminal.KEY_PAGE_UP)
+        assert r.screen().contains("line40")
+        // Closing the middle one ends its process and keeps the shown one.
+        let middle = r.app.shells[1].id.clone()
+        r.app.jobs = []
+        r.app.close_shell(1)
+        assert r.app.jobs == [Job.CloseTerminal(middle)]
+        assert r.app.shells.len() == 2 && r.screen().contains("line40")
+        // A shell that exits goes; the last takes the drawer with it.
+        for _ in 0..2 { let id = r.app.shells[0].id.clone(); r.app.shell_ended(id) }
+        assert !r.app.drawer_open && r.app.focus == .Editor
+        r.app.run("terminal_panel::ToggleFocus", r.now)
+        assert r.app.shells.len() == 1
+    }
+}
+
+test "terminal: beside the code and back, with a divider and focus keys" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let both = terminal.MOD_ALT | terminal.MOD_SHIFT
+        r.main()
+        r.key('\\', terminal.MOD_ALT)
+        let l = r.app.layout()
+        assert l.drawer_edge.w == 1 && l.drawer.y == 1 && l.drawer.h == 28 && l.panes[0].h == 28
+        assert r.app.focus == .Drawer && r.screen().contains("fn main()")
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Editor
+        r.key(terminal.KEY_RIGHT, both)
+        assert r.app.focus == .Drawer
+        r.drag((l.drawer_edge.x, 5), (l.drawer_edge.x - 6, 5))
+        let moved = r.app.layout().drawer_edge.x + 6
+        assert moved >= l.drawer_edge.x && moved <= l.drawer_edge.x + 1
+        r.key('\\', terminal.MOD_ALT)
+        assert r.app.layout().drawer_edge.w == 0 && r.app.layout().drawer.h == 10
+        assert r.app.shells.len() == 1
+    }
+}

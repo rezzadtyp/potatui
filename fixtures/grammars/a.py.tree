@@ -1,0 +1,683 @@
+module 0 2318
+ import_from_statement 0 19
+  'from' 0 4
+  module_name: dotted_name 5 7
+   identifier 5 7
+  'import' 8 14
+  name: dotted_name 15 19
+   identifier 15 19
+ import_from_statement 20 56
+  'from' 20 24
+  module_name: dotted_name 25 34
+   identifier 25 34
+  'import' 35 41
+  name: dotted_name 42 56
+   identifier 42 56
+ import_from_statement 58 112
+  'from' 58 62
+  module_name: dotted_name 63 73
+   identifier 63 73
+  'import' 74 80
+  name: dotted_name 81 90
+   identifier 81 90
+  ',' 90 91
+  name: dotted_name 92 105
+   identifier 92 105
+  ',' 105 106
+  name: dotted_name 107 112
+   identifier 107 112
+ import_from_statement 113 155
+  'from' 113 117
+  module_name: dotted_name 118 142
+   identifier 118 128
+   '.' 128 129
+   identifier 129 136
+   '.' 136 137
+   identifier 137 142
+  'import' 143 149
+  name: dotted_name 150 155
+   identifier 150 155
+ import_from_statement 156 206
+  'from' 156 160
+  module_name: dotted_name 161 189
+   identifier 161 171
+   '.' 171 172
+   identifier 172 179
+   '.' 179 180
+   identifier 180 189
+  'import' 190 196
+  name: dotted_name 197 206
+   identifier 197 206
+ import_from_statement 207 255
+  'from' 207 211
+  module_name: dotted_name 212 239
+   identifier 212 222
+   '.' 222 223
+   identifier 223 230
+   '.' 230 231
+   identifier 231 239
+  'import' 240 246
+  name: dotted_name 247 255
+   identifier 247 255
+ import_from_statement 256 297
+  'from' 256 260
+  module_name: dotted_name 261 278
+   identifier 261 266
+   '.' 266 267
+   identifier 267 278
+  'import' 279 285
+  name: dotted_name 286 297
+   identifier 286 297
+ class_definition 300 516
+  'class' 300 305
+  name: identifier 306 311
+  superclasses: argument_list 311 318
+   '(' 311 312
+   identifier 312 317
+   ')' 317 318
+  ':' 318 319
+  body: block 324 516
+   function_definition 324 516
+    'def' 324 327
+    name: identifier 328 331
+    parameters: parameters 331 337
+     '(' 331 332
+     identifier 332 336
+     ')' 336 337
+    ':' 337 338
+    body: block 347 516
+     if_statement 347 494
+      'if' 347 349
+      condition: call 350 371
+       function: attribute 350 360
+        object: identifier 350 354
+        '.' 354 355
+        attribute: identifier 355 360
+       arguments: argument_list 360 371
+        '(' 360 361
+        string 361 370
+         string_start 361 362
+         string_content 362 369
+         string_end 369 370
+        ')' 370 371
+      ':' 371 372
+      consequence: block 385 494
+       expression_statement 385 450
+        assignment 385 450
+         left: identifier 385 389
+         '=' 390 391
+         right: call 392 450
+          function: attribute 392 401
+           object: identifier 392 396
+           '.' 396 397
+           attribute: identifier 397 401
+          arguments: argument_list 401 450
+           '(' 401 402
+           attribute 402 416
+            object: identifier 402 406
+            '.' 406 407
+            attribute: identifier 407 416
+           ',' 416 417
+           string 418 438
+            string_start 418 419
+            string_content 419 437
+            string_end 437 438
+           ',' 438 439
+           string 440 449
+            string_start 440 441
+            string_content 441 448
+            string_end 448 449
+           ')' 449 450
+       expression_statement 463 494
+        call 463 494
+         function: attribute 463 477
+          object: identifier 463 467
+          '.' 467 468
+          attribute: identifier 468 477
+         arguments: argument_list 477 494
+          '(' 477 478
+          string 478 487
+           string_start 478 479
+           string_content 479 486
+           string_end 486 487
+          ',' 487 488
+          identifier 489 493
+          ')' 493 494
+     expression_statement 503 516
+      call 503 516
+       function: attribute 503 514
+        object: call 503 510
+         function: identifier 503 508
+         arguments: argument_list 508 510
+          '(' 508 509
+          ')' 509 510
+        '.' 510 511
+        attribute: identifier 511 514
+       arguments: argument_list 514 516
+        '(' 514 515
+        ')' 515 516
+ class_definition 519 1017
+  'class' 519 524
+  name: identifier 525 533
+  superclasses: argument_list 533 544
+   '(' 533 534
+   identifier 534 543
+   ')' 543 544
+  ':' 544 545
+  body: block 550 1017
+   function_definition 550 1017
+    'def' 550 553
+    name: identifier 554 569
+    parameters: parameters 569 591
+     '(' 569 570
+     identifier 570 574
+     ',' 574 575
+     typed_parameter 576 590
+      identifier 576 579
+      ':' 579 580
+      type: type 581 590
+       identifier 581 590
+     ')' 590 591
+    ':' 591 592
+    body: block 601 1017
+     if_statement 601 789
+      'if' 601 603
+      condition: comparison_operator 604 641
+       attribute 604 631
+        object: attribute 604 617
+         object: identifier 604 608
+         '.' 608 609
+         attribute: identifier 609 617
+        '.' 617 618
+        attribute: identifier 618 631
+       operators: '!=' 632 634
+       string 635 641
+        string_start 635 636
+        string_content 636 640
+        string_end 640 641
+      ':' 641 642
+      consequence: block 655 715
+       expression_statement 655 715
+        assignment 655 715
+         left: attribute 655 677
+          object: identifier 655 658
+          '.' 658 659
+          attribute: identifier 659 677
+         '=' 678 679
+         right: list 680 715
+          '[' 680 681
+          string 681 691
+           string_start 681 682
+           string_content 682 690
+           string_end 690 691
+          ',' 691 692
+          string 693 714
+           string_start 693 694
+           string_content 694 713
+           string_end 713 714
+          ']' 714 715
+      alternative: else_clause 724 789
+       'else' 724 728
+       ':' 728 729
+       body: block 742 789
+        expression_statement 742 789
+         assignment 742 789
+          left: attribute 742 764
+           object: identifier 742 745
+           '.' 745 746
+           attribute: identifier 746 764
+          '=' 765 766
+          right: list 767 789
+           '[' 767 768
+           string 768 778
+            string_start 768 769
+            string_content 769 777
+            string_end 777 778
+           ',' 778 779
+           string 780 788
+            string_start 780 781
+            string_content 781 787
+            string_end 787 788
+           ']' 788 789
+     if_statement 798 878
+      'if' 798 800
+      condition: call 801 829
+       function: attribute 801 812
+        object: identifier 801 805
+        '.' 805 806
+        attribute: identifier 806 812
+       arguments: argument_list 812 829
+        '(' 812 813
+        string 813 828
+         string_start 813 814
+         string_content 814 827
+         string_end 827 828
+        ')' 828 829
+      ':' 829 830
+      consequence: block 843 878
+       expression_statement 843 878
+        call 843 878
+         function: attribute 843 861
+          object: attribute 843 854
+           object: identifier 843 846
+           '.' 846 847
+           attribute: identifier 847 854
+          '.' 854 855
+          attribute: identifier 855 861
+         arguments: argument_list 861 878
+          '(' 861 862
+          string 862 877
+           string_start 862 863
+           string_content 863 876
+           string_end 876 877
+          ')' 877 878
+     if_statement 887 980
+      'if' 887 889
+      condition: attribute 890 908
+       object: identifier 890 893
+       '.' 893 894
+       attribute: identifier 894 908
+      ':' 908 909
+      consequence: block 922 980
+       expression_statement 922 980
+        call 922 980
+         function: attribute 922 946
+          object: attribute 922 939
+           object: identifier 922 925
+           '.' 925 926
+           attribute: identifier 926 939
+          '.' 939 940
+          attribute: identifier 940 946
+         arguments: argument_list 946 980
+          '(' 946 947
+          tuple 947 979
+           '(' 947 948
+           string 948 964
+            string_start 948 949
+            string_content 949 963
+            string_end 963 964
+           ',' 964 965
+           string 966 978
+            string_start 966 967
+            string_content 967 977
+            string_end 977 978
+           ')' 978 979
+          ')' 979 980
+     expression_statement 989 1017
+      call 989 1017
+       function: attribute 989 1012
+        object: call 989 996
+         function: identifier 989 994
+         arguments: argument_list 994 996
+          '(' 994 995
+          ')' 995 996
+        '.' 996 997
+        attribute: identifier 997 1012
+       arguments: argument_list 1012 1017
+        '(' 1012 1013
+        identifier 1013 1016
+        ')' 1016 1017
+ class_definition 1020 1238
+  'class' 1020 1025
+  name: identifier 1026 1036
+  superclasses: argument_list 1036 1049
+   '(' 1036 1037
+   identifier 1037 1048
+   ')' 1048 1049
+  ':' 1049 1050
+  body: block 1055 1238
+   function_definition 1055 1238
+    'def' 1055 1058
+    name: identifier 1059 1066
+    parameters: parameters 1066 1072
+     '(' 1066 1067
+     identifier 1067 1071
+     ')' 1071 1072
+    ':' 1072 1073
+    body: block 1082 1238
+     expression_statement 1082 1123
+      assignment 1082 1123
+       left: pattern_list 1082 1103
+        identifier 1082 1088
+        ',' 1088 1089
+        identifier 1090 1093
+        ',' 1093 1094
+        identifier 1095 1103
+       '=' 1104 1105
+       right: call 1106 1123
+        function: attribute 1106 1121
+         object: call 1106 1113
+          function: identifier 1106 1111
+          arguments: argument_list 1111 1113
+           '(' 1111 1112
+           ')' 1112 1113
+         '.' 1113 1114
+         attribute: identifier 1114 1121
+        arguments: argument_list 1121 1123
+         '(' 1121 1122
+         ')' 1122 1123
+     if_statement 1132 1201
+      'if' 1132 1134
+      condition: call 1135 1158
+       function: attribute 1135 1152
+        object: identifier 1135 1141
+        '.' 1141 1142
+        attribute: identifier 1142 1152
+       arguments: argument_list 1152 1158
+        '(' 1152 1153
+        string 1153 1157
+         string_start 1153 1154
+         string_content 1154 1156
+         string_end 1156 1157
+        ')' 1157 1158
+      ':' 1158 1159
+      consequence: block 1172 1201
+       expression_statement 1172 1201
+        assignment 1172 1201
+         left: pattern_list 1172 1183
+          identifier 1172 1178
+          ',' 1178 1179
+          identifier 1180 1183
+         '=' 1184 1185
+         right: expression_list 1186 1201
+          string 1186 1193
+           string_start 1186 1187
+           string_content 1187 1192
+           string_end 1192 1193
+          ',' 1193 1194
+          string 1195 1201
+           string_start 1195 1196
+           string_content 1196 1200
+           string_end 1200 1201
+     return_statement 1210 1238
+      'return' 1210 1216
+      expression_list 1217 1238
+       identifier 1217 1223
+       ',' 1223 1224
+       identifier 1225 1228
+       ',' 1228 1229
+       identifier 1230 1238
+ class_definition 1241 1437
+  'class' 1241 1246
+  name: identifier 1247 1254
+  superclasses: argument_list 1254 1264
+   '(' 1254 1255
+   identifier 1255 1263
+   ')' 1263 1264
+  ':' 1264 1265
+  body: block 1270 1437
+   function_definition 1270 1437
+    'def' 1270 1273
+    name: identifier 1274 1286
+    parameters: parameters 1286 1292
+     '(' 1286 1287
+     identifier 1287 1291
+     ')' 1291 1292
+    ':' 1292 1293
+    body: block 1302 1437
+     expression_statement 1302 1324
+      call 1302 1324
+       function: attribute 1302 1322
+        object: call 1302 1309
+         function: identifier 1302 1307
+         arguments: argument_list 1307 1309
+          '(' 1307 1308
+          ')' 1308 1309
+        '.' 1309 1310
+        attribute: identifier 1310 1322
+       arguments: argument_list 1322 1324
+        '(' 1322 1323
+        ')' 1323 1324
+     expression_statement 1333 1384
+      call 1333 1384
+       function: attribute 1333 1364
+        object: attribute 1333 1346
+         object: identifier 1333 1337
+         '.' 1337 1338
+         attribute: identifier 1338 1346
+        '.' 1346 1347
+        attribute: identifier 1347 1364
+       arguments: argument_list 1364 1384
+        '(' 1364 1365
+        string 1365 1374
+         string_start 1365 1366
+         string_content 1366 1373
+         string_end 1373 1374
+        ',' 1374 1375
+        string 1376 1383
+         string_start 1376 1377
+         string_content 1377 1382
+         string_end 1382 1383
+        ')' 1383 1384
+     expression_statement 1393 1437
+      call 1393 1437
+       function: attribute 1393 1414
+        object: attribute 1393 1406
+         object: identifier 1393 1397
+         '.' 1397 1398
+         attribute: identifier 1398 1406
+        '.' 1406 1407
+        attribute: identifier 1407 1414
+       arguments: argument_list 1414 1437
+        '(' 1414 1415
+        string 1415 1436
+         string_start 1415 1416
+         string_content 1416 1435
+         string_end 1435 1436
+        ')' 1436 1437
+ expression_statement 1440 2317
+  call 1440 2317
+   function: identifier 1440 1445
+   arguments: argument_list 1445 2317
+    '(' 1445 1446
+    keyword_argument 1451 1492
+     name: identifier 1451 1459
+     '=' 1459 1460
+     value: call 1460 1492
+      function: identifier 1460 1473
+      arguments: argument_list 1473 1492
+       '(' 1473 1474
+       string 1474 1491
+        string_start 1474 1475
+        string_content 1475 1490
+        string_end 1490 1491
+       ')' 1491 1492
+    ',' 1492 1493
+    keyword_argument 1498 1533
+     name: identifier 1498 1509
+     '=' 1509 1510
+     value: dictionary 1510 1533
+      '{' 1510 1511
+      pair 1511 1532
+       key: string 1511 1513
+        string_start 1511 1512
+        string_end 1512 1513
+       ':' 1513 1514
+       value: string 1515 1532
+        string_start 1515 1516
+        string_content 1516 1531
+        string_end 1531 1532
+      '}' 1532 1533
+    ',' 1533 1534
+    keyword_argument 1539 1661
+     name: identifier 1539 1551
+     '=' 1551 1552
+     value: dictionary 1552 1661
+      '{' 1552 1553
+      pair 1562 1605
+       key: string 1562 1582
+        string_start 1562 1563
+        string_content 1563 1581
+        string_end 1581 1582
+       ':' 1582 1583
+       value: list 1584 1605
+        '[' 1584 1585
+        string 1585 1592
+         string_start 1585 1586
+         string_content 1586 1591
+         string_end 1591 1592
+        ',' 1592 1593
+        string 1594 1604
+         string_start 1594 1595
+         string_content 1595 1603
+         string_end 1603 1604
+        ']' 1604 1605
+      ',' 1605 1606
+      pair 1615 1654
+       key: string 1615 1643
+        string_start 1615 1616
+        string_content 1616 1642
+        string_end 1642 1643
+       ':' 1643 1644
+       value: list 1645 1654
+        '[' 1645 1646
+        string 1646 1653
+         string_start 1646 1647
+         string_content 1647 1652
+         string_end 1652 1653
+        ']' 1653 1654
+      ',' 1654 1655
+      '}' 1660 1661
+    ',' 1661 1662
+    keyword_argument 1667 1699
+     name: identifier 1667 1678
+     '=' 1678 1679
+     value: string 1679 1699
+      string_start 1679 1680
+      string_content 1680 1698
+      string_end 1698 1699
+    ',' 1699 1700
+    keyword_argument 1705 2154
+     name: identifier 1705 1716
+     '=' 1716 1717
+     value: list 1717 2154
+      '[' 1717 1718
+      call 1727 2148
+       function: identifier 1727 1736
+       arguments: argument_list 1736 2148
+        '(' 1736 1737
+        keyword_argument 1750 1765
+         name: identifier 1750 1754
+         '=' 1754 1755
+         value: string 1755 1765
+          string_start 1755 1756
+          string_content 1756 1764
+          string_end 1764 1765
+        ',' 1765 1766
+        keyword_argument 1779 1898
+         name: identifier 1779 1786
+         '=' 1786 1787
+         value: list 1787 1898
+          '[' 1787 1788
+          string 1805 1851
+           string_start 1805 1806
+           string_content 1806 1850
+           string_end 1850 1851
+          ',' 1851 1852
+          string 1869 1883
+           string_start 1869 1870
+           string_content 1870 1882
+           string_end 1882 1883
+          ',' 1883 1884
+          ']' 1897 1898
+        ',' 1898 1899
+        keyword_argument 1912 2037
+         name: identifier 1912 1925
+         '=' 1925 1926
+         value: list 1926 2037
+          '[' 1926 1927
+          tuple 1944 1970
+           '(' 1944 1945
+           string 1945 1963
+            string_start 1945 1946
+            string_content 1946 1962
+            string_end 1962 1963
+           ',' 1963 1964
+           none 1965 1969
+           ')' 1969 1970
+          ',' 1970 1971
+          tuple 1988 2022
+           '(' 1988 1989
+           string 1989 2015
+            string_start 1989 1990
+            string_content 1990 2014
+            string_end 2014 2015
+           ',' 2015 2016
+           none 2017 2021
+           ')' 2021 2022
+          ',' 2022 2023
+          ']' 2036 2037
+        ',' 2037 2038
+        keyword_argument 2051 2071
+         name: identifier 2051 2063
+         '=' 2063 2064
+         value: list 2064 2071
+          '[' 2064 2065
+          string 2065 2070
+           string_start 2065 2066
+           string_content 2066 2069
+           string_end 2069 2070
+          ']' 2070 2071
+        ',' 2071 2072
+        keyword_argument 2085 2137
+         name: identifier 2085 2099
+         '=' 2099 2100
+         value: not_operator 2100 2137
+          'not' 2100 2103
+          argument: call 2104 2137
+           function: identifier 2104 2118
+           arguments: argument_list 2118 2137
+            '(' 2118 2119
+            string 2119 2136
+             string_start 2119 2120
+             string_content 2120 2135
+             string_end 2135 2136
+            ')' 2136 2137
+        ',' 2137 2138
+        ')' 2147 2148
+      ']' 2153 2154
+    ',' 2154 2155
+    keyword_argument 2160 2295
+     name: identifier 2160 2168
+     '=' 2168 2169
+     value: dictionary 2169 2295
+      '{' 2169 2170
+      pair 2179 2193
+       key: string 2179 2186
+        string_start 2179 2180
+        string_content 2180 2185
+        string_end 2185 2186
+       ':' 2186 2187
+       value: identifier 2188 2193
+      ',' 2193 2194
+      pair 2203 2224
+       key: string 2203 2214
+        string_start 2203 2204
+        string_content 2204 2213
+        string_end 2213 2214
+       ':' 2214 2215
+       value: identifier 2216 2224
+      ',' 2224 2225
+      pair 2234 2259
+       key: string 2234 2247
+        string_start 2234 2235
+        string_content 2235 2246
+        string_end 2246 2247
+       ':' 2247 2248
+       value: identifier 2249 2259
+      ',' 2259 2260
+      pair 2269 2288
+       key: string 2269 2279
+        string_start 2269 2270
+        string_content 2270 2278
+        string_end 2278 2279
+       ':' 2279 2280
+       value: identifier 2281 2288
+      ',' 2288 2289
+      '}' 2294 2295
+    ',' 2295 2296
+    keyword_argument 2301 2315
+     name: identifier 2301 2309
+     '=' 2309 2310
+     value: false 2310 2315
+    ')' 2316 2317

@@ -1,0 +1,51 @@
+/// Draws the screen, and the small pieces every part of it uses.
+namespace potatui
+
+/// A background colour, or none where the terminal's own is to show.
+priv fn paper(bg: u32) -> terminal.Color { if (bg & CLEAR) != 0 { terminal.Color.Default } else { terminal.hex_color(bg) } }
+
+priv fn ink(fg: u32, bg: u32) -> terminal.Style { terminal.style_fg_bg(terminal.hex_color(fg), paper(bg)) }
+priv fn bold(fg: u32, bg: u32) -> terminal.Style { terminal.style_full(terminal.hex_color(fg), paper(bg), terminal.ATTR_BOLD) }
+priv fn fill(mut g: terminal.Grid, r: Rect, bg: u32) { terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), ink(bg, bg)) }
+
+/// Draws `s` in at most `w` cells from `x` and returns where it ended.
+priv fn text(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, st: terminal.Style) -> u64 {
+    if y >= g.rows || x >= g.cols || w == 0 { return x }
+    terminal.put_str_clipped(mut g, x, y, std.num.min(w, g.cols - x), s, st)
+}
+
+fn App.zone(mut a: App, x: u64, y: u64, w: u64, h: u64, hit: Hit) { a.zones.push(Zone { rect: Rect { x, y, w, h }, hit }) }
+
+/// Draws the whole screen and records what can be clicked. The terminal sends only the cells
+/// that changed.
+pub fn App.draw(mut a: App, mut g: terminal.Grid) {
+    a.zones = []
+    a.fit_tabs()
+    terminal.hide_cursor(mut g)
+    fill(mut g, Rect { x: 0, y: 0, w: g.cols, h: g.rows }, a.theme.bg)
+    let l = a.layout()
+    a.draw_tabs(mut g, l.tabs)
+    if l.side.w > 0 { a.draw_side(mut g, l.side); a.edge(mut g, l.side_edge, .SideEdge) }
+    a.draw_pane(mut g, l.panes[0], 0)
+    if a.split && l.panes[1].w > 0 { a.draw_pane(mut g, l.panes[1], 1); a.edge(mut g, l.split_edge, .SplitEdge) }
+    if l.drawer.h > 0 { a.draw_drawer(mut g, l.drawer, l.drawer_edge.w > 0) }
+    if l.drawer_edge.w > 0 { a.edge(mut g, l.drawer_edge, .DrawerEdge) }
+    a.draw_status(mut g, l.status)
+    a.draw_hover(mut g)
+    a.draw_palette(mut g)
+    a.draw_menu(mut g)
+}
+
+priv fn App.edge(mut a: App, mut g: terminal.Grid, r: Rect, hit: Hit) {
+    let c = if a.over == hit { a.theme.accent } else { a.theme.border }
+    for y in r.y..r.y + r.h { let _ = text(mut g, r.x, y, 1, "│", ink(c, a.theme.panel)) }
+    a.zone(r.x, r.y, r.w, r.h, hit)
+}
+
+/// Draws a clickable label and returns where it ended.
+fn App.button(mut a: App, mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, hit: Hit, fg: u32, bg: u32) -> u64 {
+    let back = if a.over == hit { a.theme.hover } else { bg }
+    let end = text(mut g, x, y, w, s, ink(fg, back))
+    if end > x { a.zone(x, y, end - x, 1, hit) }
+    end
+}

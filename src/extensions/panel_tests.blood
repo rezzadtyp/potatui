@@ -1,0 +1,44 @@
+namespace potatui
+
+test "phase 4: a theme extension recolours the editor" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.Fs.make_dir_all("/x/e")?
+        std.sys.write_text("/x/e/extension.toml", "id='e'\nname='E'\nthemes=['t.json']")?
+        std.sys.write_text("/x/e/t.json", "{\"themes\":[{\"name\":\"Night\",\"style\":{\"editor.background\":\"#010203\"}}]}")?
+        r.app.install_dev("/x/e")
+        r.app.run("theme_selector::Toggle", r.now)
+        r.typing("Night")
+        r.key(terminal.KEY_ENTER, 0)
+        assert r.app.theme.bg == 0x010203
+    }
+}
+
+test "phase 4: extensions panel installs, removes and toggles capabilities" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.Fs.make_dir_all("/x/w")?
+        std.sys.write_text("/x/w/extension.toml", "id='w'\nname='Wasmy'")?
+        std.sys.write_text("/x/w/extension.wasm", "x")?
+        r.app.install_dev("/x/w")
+        r.app.ext.results = parse_registry("{\"data\":[{\"id\":\"dracula\",\"name\":\"Dracula\",\"version\":\"1.1.2\",\"description\":\"A theme\"}]}")?
+        assert r.screen().contains("Wasmy") && r.screen().contains("[ ] npm:install")
+        r.click_on("npm:install")
+        assert r.app.ext.installed[0].npm
+        r.click_on(" Get ")
+        assert r.app.jobs.contains(.InstallExtension { id: "dracula", version: "1.1.2" })
+        r.click(r.app.layout().side.w - 2, r.find("Wasmy").1)
+        assert r.app.jobs.contains(.UninstallExtension("w"))
+    }
+}
+
+test "phase 4: a GitHub address in the extensions field installs from there" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let a = App.new("/", 100, 30)
+        a.show_side(.Extensions)
+        a.jobs = []
+        a.handle(.Paste("https://github.com/dracula/zed"), 0)
+        a.handle(.Key { code: 13, mods: 0, key: 13 }, 0)
+        assert a.jobs.len() > 0 && a.jobs[a.jobs.len() - 1] is .InstallGithub("https://github.com/dracula/zed")
+    }
+}

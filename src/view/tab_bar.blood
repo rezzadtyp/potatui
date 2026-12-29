@@ -1,0 +1,38 @@
+/// The tab bar.
+namespace potatui
+
+fn App.draw_tabs(mut a: App, mut g: terminal.Grid, r: Rect) {
+    if r.h == 0 { return }
+    let (bar, fg, muted, accent) = (a.theme.bar, a.theme.fg, a.theme.muted, a.theme.accent)
+    fill(mut g, r, bar)
+    a.zone(r.x, r.y, r.w, 1, .TabBar)
+    let right = less(r.w, 17)
+    let x = a.button(mut g, 0, 0, r.w, " ≡ ", .Menu, accent, bar)
+    // Start late enough that the shown tab fits.
+    let shown = a.shown[a.pane]
+    let first: u64 = 0
+    loop {
+        let need = x
+        for i in first..std.num.min(shown + 1, a.tabs.len()) { need += a.tabs[i].name().str_width() + 5 }
+        if need + 3 <= right || first >= shown { break }
+        first += 1
+    }
+    for i in first..a.tabs.len() {
+        let name = a.tabs[i].name()
+        if x + name.str_width() + 5 > right { break }
+        let on = i == shown
+        let bg = if on { a.theme.active_tab } else { bar }
+        let start = x
+        x = a.button(mut g, x, 0, right - x, " $name ", .Tab(i), if on { fg } else { muted }, bg)
+        let dirty = a.tabs[i].is_dirty()
+        x = a.button(mut g, x, 0, right - x, if dirty { "● " } else { "× " }, .TabClose(i), if dirty { a.theme.warning } else { muted }, bg)
+        let _ = start
+        x = text(mut g, x, 0, 1, "│", ink(a.theme.border, bar))
+    }
+    let _ = a.button(mut g, x, 0, less(right, x), " + ", .NewTab, muted, bar)
+    if r.w > 24 {
+        let k = a.button(mut g, right, 0, 3, " ? ", .Keys, accent, bar)
+        let e = a.button(mut g, k, 0, 9, " ▶ Run ", .Run, a.theme.ok, bar)
+        let _ = a.button(mut g, e + 1, 0, 5, " × ", .Quit, muted, bar)
+    }
+}

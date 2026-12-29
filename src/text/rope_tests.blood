@@ -1,0 +1,61 @@
+namespace potatui
+
+test "rope: insert, delete and read back" {
+    let r = Rope.from_bytes("hello world")
+    r.insert(5, ", big")
+    assert r.text(0, r.len()) == "hello, big world"
+    r.delete(5, 10)
+    assert r.text(0, r.len()) == "hello world"
+    r.delete(0, 100)
+    assert r.len() == 0 && r.line_count() == 1
+}
+
+test "rope: lines, with CRLF" {
+    let r = Rope.from_bytes("one\ntwo\r\nthree")
+    assert r.line_count() == 3
+    assert r.line_text(0) == "one" && r.line_text(1) == "two" && r.line_text(2) == "three"
+    assert r.line_start(2) == 9 && r.line_of(8) == 1 && r.line_of(9) == 2
+}
+
+test "rope: random edits match a plain byte vector" (seed: u64) {
+    let rng = seed * 7919 + 17
+    // Half of the runs edit a file that was read, whose chunks are not copied.
+    let plain: Vec<u8> = []
+    if seed % 2 == 1 { for k in 0..5000u64 { plain.push(if k % 41 == 7 { '\n' } else { 'A' + (k % 26).to_u8() }) } }
+    let r = Rope.from_bytes(plain)
+    for step in 0..400 {
+        rng = (rng * 1103515245 + 12345) % 2147483648
+        let at = rng % (plain.len() + 1)
+        if step % 3 == 2 {
+            let to = std.num.min(at + rng % 700, plain.len())
+            r.delete(at, to)
+            let next = plain.view_of()[..at].to_vec()
+            next.push_bytes(plain.view_of()[to..])
+            plain = move next
+        } else {
+            let add: Vec<u8> = []
+            for k in 0..(rng / 7) % 900 { add.push(if (k + rng) % 37 == 0 { '\n' } else { 'a' + ((k + step) % 26).to_u8() }) }
+            r.insert(at, add)
+            let next = plain.view_of()[..at].to_vec()
+            next.append_copy(add)
+            next.push_bytes(plain.view_of()[at..])
+            plain = move next
+        }
+    }
+    assert r.bytes(0, r.len()) == plain
+    assert r.line_count() == count_breaks(plain) + 1
+    let line: u64 = 0
+    for i in 0..plain.len() {
+        if i % 97 == 0 { assert r.line_of(i) == line && r.byte_at(i) == plain[i] }
+        if plain[i] == '\n' { line += 1; assert r.line_start(line) == i + 1 }
+    }
+}
+
+test "rope: a large file stays shallow" {
+    let big: Vec<u8> = []
+    for i in 0..2_000_000 { big.push(if i % 40 == 39 { '\n' } else { 'x' }) }
+    let r = Rope.from_bytes(big)
+    assert r.line_count() == 50_001
+    assert r.line_start(25_000) == 1_000_000
+    assert rope_depth(r, r.root) < 45
+}

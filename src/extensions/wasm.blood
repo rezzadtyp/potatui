@@ -1,0 +1,847 @@
+/// A small WebAssembly interpreter for core modules. It never calls out: when guest code calls an
+/// import, `run` returns, the owner answers, and `run` goes on. A module sees only its own memory.
+namespace potatui
+
+@derive(Copy)
+struct Op { code: u16, a: u32, b: u64 }
+
+struct FuncType { params: u32, results: u32 }
+
+struct Import { module: str, name: str, ty: u32 }
+
+@derive(Copy)
+struct Body { ty: u32, from: u64, to: u64, entry: u32, locals: u32 }
+
+@derive(Copy)
+struct Frame { pc: u32, base: u32 }
+
+struct Block { code: u8, height: u32, params: u32, results: u32, start: u32, patches: Vec<u32>, live: bool }
+
+/// Why `run` came back.
+@derive(Eq, Show)
+pub enum Exit {
+    Done
+    /// The guest called the import of this number.
+    Host(u32)
+    Trap(str)
+}
+
+@derive(Show)
+pub struct BadModule { pub why: str }
+
+pub struct Vm {
+    code: Vec<u8> = []
+    types: Vec<FuncType> = []
+    pub imports: Vec<Import> = []
+    bodies: Vec<Body> = []
+    ops: Vec<Op> = []
+    /// Function numbers plus one; 0 is empty. Numbers from `HOST` up are the owner's.
+    pub table: Vec<u32> = []
+    pub globals: Vec<u64> = []
+    pub mem: Vec<u8> = []
+    max_pages: u64 = 1024
+    exports: Map<str, (u8, u32)>
+    datas: Vec<(u64, u64)> = []
+    elems: Vec<Vec<u32>> = []
+    start: Option<u32> = .None
+    stack: Vec<u64> = []
+    sp: u64 = 0
+    frames: Vec<Frame> = []
+    /// Where each running function's operands start.
+    floors: Vec<u64> = []
+    pc: u64 = 0
+    base: u64 = 0
+    waiting: (u64, u64)
+    /// Where a side module's own data ends; a heap can start here.
+    pub lib_end: u64 = 0
+    /// Instructions left before the guest is stopped.
+    pub fuel: u64 = 0
+}
+
+/// Where a side module's data goes. Its stack grows down from the same place.
+pub const LIB_BASE: u64 = 131072
+/// Table slots below this are the owner's.
+pub const LIB_TABLE: u64 = 16
+pub const HOST: u32 = 0x40000000
+priv const PAGE: u64 = 65536
+priv const MAX_STACK: u64 = 1_000_000
+priv const SPARE: u64 = 8
+priv const NOT_COMPILED: u32 = 0xFFFFFFFF
+
+priv const BR: u16 = 0x200
+priv const BR_IF: u16 = 0x201
+priv const BR_UNLESS: u16 = 0x202
+priv const BR_TABLE: u16 = 0x203
+priv const RET: u16 = 0x204
+/// Ends a call the owner made.
+priv const OUT: u16 = 0x205
+
+struct Cur { at: u64, bad: bool = false }
+
+priv fn Cur.byte(mut c: Cur, b: [u8]) -> u8 {
+    if c.at >= b.len() { c.bad = true; return 0 }
+    let v = b[c.at]
+    c.at += 1
+    v
+}
+
+@overflow(wrap)
+priv fn Cur.u(mut c: Cur, b: [u8]) -> u64 {
+    let r: u64 = 0
+    let s: u64 = 0
+    loop {
+        let v = c.byte(b)
+        r |= (v & 127).to_u64() << s
+        s += 7
+        if v < 128 || s > 63 { return r }
+    }
+}
+
+/// A signed number, sign-extended to 64 bits.
+@overflow(wrap)
+priv fn Cur.s(mut c: Cur, b: [u8]) -> u64 {
+    let r: u64 = 0
+    let s: u64 = 0
+    loop {
+        let v = c.byte(b)
+        r |= (v & 127).to_u64() << s
+        s += 7
+        if v < 128 || s > 69 {
+            if s < 64 && (v & 64) != 0 { r |= std.u64.MAX << s }
+            return r
+        }
+    }
+}
+
+priv fn Cur.name(mut c: Cur, b: [u8]) -> str {
+    let n = c.u(b)
+    if n > b.len() - c.at { c.bad = true; return "" }
+    let s = std.text.from_utf8_lossy(b[c.at..c.at + n])
+    c.at += n
+    s
+}
+
+/// A module read from a binary. Its memory and imports are not set up yet: see `start_up`.
+pub fn Vm.load(binary: [u8], max_pages: u64) -> Vm fails { BadModule } {
+    if binary.len() < 8 || binary[0] != 0 || binary[1] != 'a' || binary[4] != 1 || binary[6] != 0 { fail BadModule { why: "not a WebAssembly module" } }
+    let vm = Vm { code: binary.to_vec(), max_pages, exports: Map.new<str, (u8, u32)>(), waiting: (0, 0) }
+    let c = Cur { at: 8 }
+    let decl: Vec<u32> = []
+    while c.at < binary.len() && !c.bad {
+        let id = c.byte(binary)
+        let n = c.u(binary)
+        if n > binary.len() - c.at { fail BadModule { why: "a section is cut short" } }
+        let end = c.at + n
+        match id {
+            0 => if c.name(binary) == "dylink.0" && c.byte(binary) == 1 {
+                let _ = c.u(binary)
+                let size = c.u(binary)
+                if size > max_pages * PAGE { fail BadModule { why: "it asks for too much memory" } }
+                vm.lib_end = LIB_BASE + size
+                vm.grow_to((vm.lib_end + PAGE - 1) / PAGE + 1)
+            } else { c.bad = false }
+            1 => for _ in 0..c.u(binary) {
+                let _ = c.byte(binary)
+                let p = c.u(binary)
+                for _ in 0..p { let _ = c.byte(binary); if c.bad { break } }
+                let r = c.u(binary)
+                for _ in 0..r { let _ = c.byte(binary); if c.bad { break } }
+                if c.bad { break }
+                vm.types.push(FuncType { params: p.to_u32(), results: r.to_u32() })
+            }
+            2 => for _ in 0..c.u(binary) {
+                let module = c.name(binary)
+                let name = c.name(binary)
+                match c.byte(binary) {
+                    0 => vm.imports.push(Import { module, name, ty: c.u(binary).to_u32() })
+                    1 => { let _ = c.byte(binary); vm.limits(mut c); }
+                    2 => { let (low, _) = vm.limits(mut c); vm.grow_to(low) }
+                    3 => {
+                        let _ = c.byte(binary)
+                        let _ = c.byte(binary)
+                        vm.globals.push(match name { "__memory_base" | "__stack_pointer" => LIB_BASE, "__table_base" => LIB_TABLE, _ => 0 })
+                    }
+                    _ => c.bad = true
+                }
+                if c.bad { break }
+            }
+            3 => for _ in 0..c.u(binary) { decl.push(c.u(binary).to_u32()); if c.bad { break } }
+            4 => for _ in 0..c.u(binary) {
+                let _ = c.byte(binary)
+                let (low, _) = vm.limits(mut c)
+                if low > 1_000_000 || c.bad { c.bad = true; break }
+                vm.table = Vec.filled(low, 0)
+            }
+            5 => for _ in 0..c.u(binary) {
+                let (low, high) = vm.limits(mut c)
+                vm.max_pages = std.num.min(vm.max_pages, high)
+                if low > vm.max_pages || c.bad { fail BadModule { why: "it asks for too much memory" } }
+                vm.grow_to(low)
+            }
+            6 => for _ in 0..c.u(binary) {
+                let _ = c.byte(binary)
+                let _ = c.byte(binary)
+                let v = vm.constant(mut c)
+                if c.bad { break }
+                vm.globals.push(v)
+            }
+            7 => for _ in 0..c.u(binary) {
+                let name = c.name(binary)
+                let kind = c.byte(binary)
+                vm.exports.insert(name, (kind, c.u(binary).to_u32()))
+                if c.bad { break }
+            }
+            8 => vm.start = .Some(c.u(binary).to_u32())
+            9 => vm.elements(mut c)
+            10 => for i in 0..c.u(binary) {
+                let size = c.u(binary)
+                if c.bad || i >= decl.len() || size > binary.len() - c.at { c.bad = true; break }
+                vm.bodies.push(Body { ty: decl[i], from: c.at, to: c.at + size, entry: NOT_COMPILED, locals: 0 })
+                c.at += size
+            }
+            11 => vm.data(mut c)
+            _ => ()
+        }
+        c.at = end
+    }
+    if c.bad || vm.bodies.len() != decl.len() { fail BadModule { why: "the module is damaged" } }
+    for i in vm.imports { if i.ty.to_u64() >= vm.types.len() { fail BadModule { why: "an import has no type" } } }
+    for b in vm.bodies { if b.ty.to_u64() >= vm.types.len() { fail BadModule { why: "a function has no type" } } }
+    vm.stack = Vec.filled(4096, 0)
+    // Damaged code may read a few operands it never pushed; keep those reads inside the stack.
+    vm.sp = SPARE
+    vm.ops.push(Op { code: OUT, a: 0, b: 0 })
+    vm
+}
+
+priv fn Vm.limits(vm: Vm, mut c: Cur) -> (u64, u64) {
+    let flags = c.byte(vm.code)
+    let low = c.u(vm.code)
+    (low, if (flags & 1) != 0 { c.u(vm.code) } else { 65536 })
+}
+
+pub fn Vm.grow_to(mut vm: Vm, pages: u64) {
+    if pages <= vm.max_pages && pages * PAGE > vm.mem.len() { vm.mem.resize_u8(pages * PAGE, 0) }
+}
+
+@overflow(wrap)
+priv fn Vm.constant(vm: Vm, mut c: Cur) -> u64 {
+    let st: Vec<u64> = [0, 0]
+    loop {
+        let op = c.byte(vm.code)
+        let n = st.len()
+        match op {
+            0x41 => st.push(c.s(vm.code) & 0xFFFFFFFF)
+            0x42 => st.push(c.s(vm.code))
+            0x43 => { let v: u64 = 0; for i in 0..4u64 { v |= c.byte(vm.code).to_u64() << (i * 8) }; st.push(v) }
+            0x44 => { let v: u64 = 0; for i in 0..8u64 { v |= c.byte(vm.code).to_u64() << (i * 8) }; st.push(v) }
+            0x23 => { let g = c.u(vm.code); st.push(if g < vm.globals.len() { vm.globals[g] } else { 0 }) }
+            0xD0 => { let _ = c.byte(vm.code); st.push(0) }
+            0xD2 => st.push(c.u(vm.code) + 1)
+            0x6A => { let v = (st[n - 1] + st[n - 2]) & 0xFFFFFFFF; st.truncate(n - 2); st.push(v) }
+            0x7C => { let v = st[n - 1] + st[n - 2]; st.truncate(n - 2); st.push(v) }
+            0x0B => return st[n - 1]
+            _ => { c.bad = true; return 0 }
+        }
+        if st.len() < 2 { c.bad = true; return 0 }
+    }
+}
+
+priv fn Vm.elements(mut vm: Vm, mut c: Cur) {
+    for _ in 0..c.u(vm.code) {
+        let flags = c.u(vm.code)
+        let active = (flags & 1) == 0
+        if active && (flags & 2) != 0 { let _ = c.u(vm.code) }
+        let at = if active { vm.constant(mut c) } else { 0 }
+        if (flags & 3) != 0 { let _ = c.byte(vm.code) }
+        let items: Vec<u32> = []
+        for _ in 0..c.u(vm.code) {
+            items.push(if (flags & 4) != 0 { vm.constant(mut c) } else { c.u(vm.code) + 1 }.to_u32())
+            if c.bad { return }
+        }
+        if active {
+            // An imported table grows to what the module puts in it.
+            while vm.table.len() < at + items.len() && at < 1_000_000 { vm.table.push(0) }
+            if at + items.len() > vm.table.len() { c.bad = true; return }
+            for i in 0..items.len() { vm.table[at + i] = items[i] }
+            vm.elems.push([])
+        } else { vm.elems.push(move items) }
+    }
+}
+
+priv fn Vm.data(mut vm: Vm, mut c: Cur) {
+    for _ in 0..c.u(vm.code) {
+        let flags = c.u(vm.code)
+        if flags == 2 { let _ = c.u(vm.code) }
+        let at = if flags != 1 { vm.constant(mut c) } else { 0 }
+        let n = c.u(vm.code)
+        if c.bad || n > vm.code.len() - c.at { c.bad = true; return }
+        if flags != 1 {
+            if at > vm.mem.len() || n > vm.mem.len() - at { c.bad = true; return }
+            for i in 0..n { vm.mem[at + i] = vm.code[c.at + i] }
+        }
+        vm.datas.push((c.at, if flags != 1 { 0 } else { n }))
+        c.at += n
+    }
+}
+
+pub fn Vm.export(vm: Vm, name: str) -> Option<u32> {
+    if vm.exports.lookup(name) is .Some(e) { if e.0 == 0 { return .Some(e.1) } }
+    .None
+}
+
+pub fn Vm.type_of(vm: Vm, f: u32) -> u32 {
+    let n = vm.imports.len()
+    let i = f.to_u64()
+    if i < n { vm.imports[i].ty } else if i - n < vm.bodies.len() { vm.bodies[i - n].ty } else { NOT_COMPILED }
+}
+
+// ---- compiling ----
+
+priv fn Block.goto(b: Block) -> Op {
+    let keep = if b.code == 0x03 { b.params } else { b.results }
+    Op { code: BR, a: b.start, b: (keep.to_u64() << 32) | b.height.to_u64() }
+}
+
+/// Emits a jump to the block `depth` levels out, to be aimed later when that block is not a loop.
+priv fn jump(mut ops: Vec<Op>, mut blocks: Vec<Block>, depth: u64, code: u16) -> bool {
+    if depth >= blocks.len() { return false }
+    let k = blocks.len() - 1 - depth
+    let op = blocks[k].goto()
+    op.code = code
+    if blocks[k].code != 0x03 { blocks[k].patches.push(ops.len().to_u32()) }
+    ops.push(op)
+    true
+}
+
+/// How an instruction without immediates of its own changes the height.
+priv fn effect(op: u8) -> i64 {
+    if op == 0x1A { -1 } else if op == 0x1B { -2 }
+    else if op == 0x45 || op == 0x50 { 0 }
+    else if op >= 0x46 && op <= 0x66 { -1 }
+    else if op >= 0x67 && op <= 0x69 { 0 } else if op >= 0x6A && op <= 0x78 { -1 }
+    else if op >= 0x79 && op <= 0x7B { 0 } else if op >= 0x7C && op <= 0x8A { -1 }
+    else if op >= 0x8B && op <= 0x91 { 0 } else if op >= 0x92 && op <= 0x98 { -1 }
+    else if op >= 0x99 && op <= 0x9F { 0 } else if op >= 0xA0 && op <= 0xA6 { -1 }
+    else { 0 }
+}
+
+/// Turns a function's bytes into operations with jumps already aimed.
+priv fn Vm.compile(mut vm: Vm, k: u64) -> bool {
+    let body = vm.bodies[k]
+    let ft = vm.types[body.ty.to_u64()].clone()
+    let c = Cur { at: body.from }
+    let locals: u64 = 0
+    for _ in 0..c.u(vm.code) { locals += c.u(vm.code) & 0xFFFFFFFF; let _ = c.byte(vm.code); if c.bad || locals > 50000 { return false } }
+    vm.bodies[k].locals = locals.to_u32()
+    vm.bodies[k].entry = vm.ops.len().to_u32()
+    let blocks: Vec<Block> = [Block { code: 0x02, height: 0, params: 0, results: ft.results, start: 0, patches: [], live: true }]
+    let h: i64 = 0
+    // Code after a jump cannot run. It is read, for its nesting, and dropped.
+    let dead = false
+    let nested: u64 = 0
+    while blocks.len() > 0 {
+        if c.bad || c.at > body.to || h < 0 { return false }
+        let op = c.byte(vm.code)
+        let a: u64 = 0
+        let b: u64 = 0
+        match op {
+            0x02 | 0x03 | 0x04 => {
+                let t = c.s(vm.code)
+                if dead { nested += 1; continue }
+                if op == 0x04 { h -= 1 }
+                let (p, r) = if (t >> 63) != 0 { if t == 0xFFFFFFFFFFFFFFC0 { (0u32, 0u32) } else { (0u32, 1u32) } }
+                    else if t < vm.types.len() { (vm.types[t].params, vm.types[t].results) } else { return false }
+                if h < p.to_i64() { return false }
+                let at = vm.ops.len().to_u32()
+                blocks.push(Block { code: op, height: (h - p.to_i64()).to_u32(), params: p, results: r, start: at, patches: [], live: true })
+                if op == 0x04 { vm.ops.push(Op { code: BR_UNLESS, a: 0, b: 0 }) }
+                continue
+            }
+            0x05 => {
+                if dead && nested > 0 { continue }
+                let i = blocks.len() - 1
+                if blocks[i].code != 0x04 { return false }
+                if !dead { let _ = jump(mut vm.ops, mut blocks, 0, BR) }
+                let at = blocks[i].start.to_u64()
+                vm.ops[at].a = vm.ops.len().to_u32()
+                blocks[i].code = 0x05
+                h = (blocks[i].height + blocks[i].params).to_i64()
+                dead = false
+                continue
+            }
+            0x0B => {
+                if dead && nested > 0 { nested -= 1; continue }
+                let i = blocks.len() - 1
+                let end = vm.ops.len().to_u32()
+                if blocks[i].code == 0x04 { let at = blocks[i].start.to_u64(); vm.ops[at].a = end }
+                for x in blocks[i].patches { vm.ops[x.to_u64()].a = end }
+                h = (blocks[i].height + blocks[i].results).to_i64()
+                blocks.truncate(i)
+                dead = false
+                continue
+            }
+            0x0C | 0x0D => {
+                let d = c.u(vm.code)
+                if dead { continue }
+                if op == 0x0D { h -= 1 }
+                if !jump(mut vm.ops, mut blocks, d, if op == 0x0C { BR } else { BR_IF }) { return false }
+                if op == 0x0C { dead = true }
+                continue
+            }
+            0x0E => {
+                let n = c.u(vm.code)
+                if n > 100_000 { return false }
+                let to: Vec<u64> = []
+                for _ in 0..n + 1 { to.push(c.u(vm.code)); if c.bad { return false } }
+                if dead { continue }
+                vm.ops.push(Op { code: BR_TABLE, a: n.to_u32(), b: 0 })
+                for d in to { if !jump(mut vm.ops, mut blocks, d, BR) { return false } }
+                dead = true
+                continue
+            }
+            0x0F => { if !dead { vm.ops.push(Op { code: RET, a: ft.results, b: 0 }); dead = true }; continue }
+            0x00 => { if !dead { vm.ops.push(Op { code: 0, a: 0, b: 0 }); dead = true }; continue }
+            0x01 => continue
+            0x10 => {
+                a = c.u(vm.code)
+                let t = vm.type_of(a.to_u32()).to_u64()
+                if t >= vm.types.len() { return false }
+                if !dead { h += vm.types[t].results.to_i64() - vm.types[t].params.to_i64() }
+            }
+            0x11 => {
+                a = c.u(vm.code)
+                let _ = c.u(vm.code)
+                if a >= vm.types.len() { return false }
+                if !dead { h += vm.types[a].results.to_i64() - vm.types[a].params.to_i64() - 1 }
+            }
+            0x1C => { for _ in 0..c.u(vm.code) { let _ = c.byte(vm.code) }; op = 0x1B; if !dead { h -= 2 } }
+            0x20 | 0x23 => { a = c.u(vm.code); if !dead { h += 1 } }
+            0x21 | 0x24 => { a = c.u(vm.code); if !dead { h -= 1 } }
+            0x22 => a = c.u(vm.code)
+            0x25 => a = c.u(vm.code)
+            0x26 => { a = c.u(vm.code); if !dead { h -= 2 } }
+            0x41 => { b = c.s(vm.code) & 0xFFFFFFFF; if !dead { h += 1 } }
+            0x42 => { b = c.s(vm.code); if !dead { h += 1 } }
+            0x43 => { for i in 0..4u64 { b |= c.byte(vm.code).to_u64() << (i * 8) }; if !dead { h += 1 } }
+            0x44 => { for i in 0..8u64 { b |= c.byte(vm.code).to_u64() << (i * 8) }; if !dead { h += 1 } }
+            0x3F => { let _ = c.byte(vm.code); if !dead { h += 1 } }
+            0x40 => { let _ = c.byte(vm.code) }
+            0xD0 => { let _ = c.byte(vm.code); op = 0x41; if !dead { h += 1 } }
+            0xD1 => op = 0x45
+            0xD2 => { b = c.u(vm.code) + 1; op = 0x41; if !dead { h += 1 } }
+            0xFC => {
+                let sub = c.u(vm.code)
+                a = if sub >= 8 { c.u(vm.code) } else { 0 }
+                if sub == 8 || sub == 10 || sub == 12 || sub == 14 { b = c.u(vm.code) }
+                let d: i64 = match sub { 8 | 10 | 11 | 12 | 14 | 17 => -3, 9 | 13 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => 0, 15 => -1, 16 => 1, _ => return false }
+                if !dead { h += d; vm.ops.push(Op { code: 0x100 + sub.to_u16(), a: a.to_u32(), b }) }
+                continue
+            }
+            _ => {
+                if op >= 0x28 && op <= 0x3E {
+                    let _ = c.u(vm.code)
+                    b = c.u(vm.code)
+                    if !dead && op >= 0x36 { h -= 2 }
+                } else if op == 0x1A || op == 0x1B || (op >= 0x45 && op <= 0xC4) { if !dead { h += effect(op) } } else { return false }
+            }
+        }
+        if op >= 0x20 && op <= 0x22 && a >= ft.params.to_u64() + locals { return false }
+        if !dead { vm.ops.push(Op { code: op.to_u16(), a: a.to_u32(), b }) }
+    }
+    vm.ops.push(Op { code: RET, a: ft.results, b: 0 })
+    true
+}
+
+// ---- running ----
+
+/// Calls a function from outside and runs it. Works while another call waits on the host.
+pub fn Vm.invoke(mut vm: Vm, f: u32, args: [u64]) -> Exit {
+    let keep = vm.waiting
+    if vm.sp + args.len() + 8 > vm.stack.len() { return .Trap("stack overflow") }
+    vm.frames.push(Frame { pc: vm.pc.to_u32(), base: vm.base.to_u32() })
+    vm.pc = 0
+    for x in args { vm.stack[vm.sp] = x; vm.sp += 1 }
+    let why = vm.enter(f)
+    vm.waiting = keep
+    if why is .Some(e) { return e }
+    vm.run()
+}
+
+/// The answer of the last finished `invoke`, taken off the stack.
+pub fn Vm.result(mut vm: Vm) -> u64 {
+    if vm.sp <= SPARE { return 0 }
+    vm.sp -= 1
+    vm.stack[vm.sp]
+}
+
+/// Argument `i` of the host call being waited on.
+pub fn Vm.arg(vm: Vm, i: u64) -> u64 { if i < vm.waiting.0 { vm.stack[vm.sp - vm.waiting.0 + i] } else { 0 } }
+
+/// Answers a host call; `run` then goes on after it.
+pub fn Vm.answer(mut vm: Vm, v: u64) {
+    vm.sp -= vm.waiting.0
+    if vm.waiting.1 > 0 { vm.stack[vm.sp] = v; vm.sp += 1 }
+    vm.waiting = (0, 0)
+}
+
+priv fn Vm.enter(mut vm: Vm, f: u32) -> Option<Exit> {
+    let n = vm.imports.len()
+    let i = f.to_u64()
+    if i < n {
+        let t: view FuncType = vm.types[vm.imports[i].ty.to_u64()]
+        vm.waiting = (t.params.to_u64(), t.results.to_u64())
+        return .Some(.Host(f))
+    }
+    let k = i - n
+    if k >= vm.bodies.len() { return .Some(.Trap("no such function")) }
+    if vm.bodies[k].entry == NOT_COMPILED && !vm.compile(k) { return .Some(.Trap("a function is not valid")) }
+    let b = vm.bodies[k]
+    let params = vm.types[b.ty.to_u64()].params.to_u64()
+    if vm.sp < params { return .Some(.Trap("stack underflow")) }
+    vm.frames.push(Frame { pc: vm.pc.to_u32(), base: vm.base.to_u32() })
+    if vm.frames.len() > 20000 { return .Some(.Trap("call stack exhausted")) }
+    vm.base = vm.sp - params
+    // Room for the locals and any height a function of this size can reach.
+    let need = vm.sp + b.locals.to_u64() + (b.to - b.from) + 8
+    if need > vm.stack.len() {
+        if need > MAX_STACK { return .Some(.Trap("stack overflow")) }
+        while vm.stack.len() < need + 4096 { vm.stack.push(0) }
+    }
+    for j in 0..b.locals.to_u64() { vm.stack[vm.sp + j] = 0 }
+    vm.sp += b.locals.to_u64()
+    vm.pc = b.entry.to_u64()
+    vm.floors.push(vm.sp)
+    .None
+}
+
+priv fn width(code: u16) -> u64 {
+    match code {
+        0x28 | 0x2A | 0x34 | 0x35 | 0x36 | 0x38 | 0x3E => 4
+        0x29 | 0x2B | 0x37 | 0x39 => 8
+        0x2E | 0x2F | 0x32 | 0x33 | 0x3B | 0x3D => 2
+        _ => 1
+    }
+}
+
+priv fn read(mem: [u8], code: u16, at: u64) -> u64 {
+    match code {
+        0x28 | 0x2A | 0x35 => std.bytes.load_u32_le(mem, at).to_u64()
+        0x29 | 0x2B => std.bytes.load_u64_le(mem, at)
+        0x2C => mem[at].to_i8().to_i32().to_u32().to_u64()
+        0x2D | 0x31 => mem[at].to_u64()
+        0x2E => std.bytes.load_u16_le(mem, at).to_i16().to_i32().to_u32().to_u64()
+        0x2F | 0x33 => std.bytes.load_u16_le(mem, at).to_u64()
+        0x30 => mem[at].to_i8().to_i64().to_u64()
+        0x32 => std.bytes.load_u16_le(mem, at).to_i16().to_i64().to_u64()
+        _ => std.bytes.load_u32_le(mem, at).to_i32().to_i64().to_u64()
+    }
+}
+
+@overflow(wrap)
+pub fn Vm.run(mut vm: Vm) -> Exit {
+    loop {
+        if vm.fuel == 0 { return .Trap("it ran for too long") }
+        vm.fuel -= 1
+        let op = vm.ops[vm.pc]
+        vm.pc += 1
+        let sp = vm.sp
+        match op.code {
+            0x20 => { vm.stack[sp] = vm.stack[vm.base + op.a.to_u64()]; vm.sp = sp + 1 }
+            0x21 => { vm.stack[vm.base + op.a.to_u64()] = vm.stack[sp - 1]; vm.sp = sp - 1 }
+            0x22 => vm.stack[vm.base + op.a.to_u64()] = vm.stack[sp - 1]
+            0x41 | 0x42 | 0x43 | 0x44 => { vm.stack[sp] = op.b; vm.sp = sp + 1 }
+            0x6A => { vm.stack[sp - 2] = (vm.stack[sp - 2] + vm.stack[sp - 1]) & 0xFFFFFFFF; vm.sp = sp - 1 }
+            0x6B => { vm.stack[sp - 2] = (vm.stack[sp - 2] - vm.stack[sp - 1]) & 0xFFFFFFFF; vm.sp = sp - 1 }
+            0x71 | 0x83 => { vm.stack[sp - 2] = vm.stack[sp - 2] & vm.stack[sp - 1]; vm.sp = sp - 1 }
+            0x72 | 0x84 => { vm.stack[sp - 2] = vm.stack[sp - 2] | vm.stack[sp - 1]; vm.sp = sp - 1 }
+            0x45 | 0x50 => vm.stack[sp - 1] = if vm.stack[sp - 1] == 0 { 1 } else { 0 }
+            0x46 | 0x51 => { vm.stack[sp - 2] = if vm.stack[sp - 2] == vm.stack[sp - 1] { 1 } else { 0 }; vm.sp = sp - 1 }
+            0x47 | 0x52 => { vm.stack[sp - 2] = if vm.stack[sp - 2] != vm.stack[sp - 1] { 1 } else { 0 }; vm.sp = sp - 1 }
+            0x49 | 0x54 => { vm.stack[sp - 2] = if vm.stack[sp - 2] < vm.stack[sp - 1] { 1 } else { 0 }; vm.sp = sp - 1 }
+            0x1A => vm.sp = sp - 1
+            0x1B => { if vm.stack[sp - 1] == 0 { vm.stack[sp - 3] = vm.stack[sp - 2] }; vm.sp = sp - 2 }
+            0x23 => { let g = op.a.to_u64(); if g >= vm.globals.len() { return .Trap("no such global") }; vm.stack[sp] = vm.globals[g]; vm.sp = sp + 1 }
+            0x24 => { let g = op.a.to_u64(); if g >= vm.globals.len() { return .Trap("no such global") }; vm.globals[g] = vm.stack[sp - 1]; vm.sp = sp - 1 }
+            0x200 => vm.jump_to(op)
+            0x201 => { vm.sp = sp - 1; if vm.stack[sp - 1] != 0 { vm.jump_to(op) } }
+            0x202 => { vm.sp = sp - 1; if vm.stack[sp - 1] == 0 { vm.pc = op.a.to_u64() } }
+            0x203 => {
+                vm.sp = sp - 1
+                let to = vm.ops[vm.pc + std.num.min(vm.stack[sp - 1], op.a.to_u64())]
+                vm.jump_to(to)
+            }
+            0x204 => {
+                let n = op.a.to_u64()
+                for i in 0..n { vm.stack[vm.base + i] = vm.stack[sp - n + i] }
+                vm.sp = vm.base + n
+                let k = vm.frames.len() - 1
+                vm.pc = vm.frames[k].pc.to_u64()
+                vm.base = vm.frames[k].base.to_u64()
+                vm.frames.truncate(k)
+                vm.floors.truncate(vm.floors.len() - 1)
+            }
+            0x205 => {
+                let k = vm.frames.len() - 1
+                vm.pc = vm.frames[k].pc.to_u64()
+                vm.base = vm.frames[k].base.to_u64()
+                vm.frames.truncate(k)
+                return .Done
+            }
+            0x10 => if vm.enter(op.a) is .Some(e) { return e }
+            0x11 => {
+                vm.sp = sp - 1
+                let i = vm.stack[sp - 1]
+                if i >= vm.table.len() || vm.table[i] == 0 { return .Trap("call to an empty table slot") }
+                let f = vm.table[i] - 1
+                let want: view FuncType = vm.types[op.a.to_u64()]
+                if f >= HOST { vm.waiting = (want.params.to_u64(), want.results.to_u64()); return .Host(f) }
+                let t = vm.type_of(f).to_u64()
+                if t >= vm.types.len() || vm.types[t].params != want.params || vm.types[t].results != want.results { return .Trap("call with the wrong type") }
+                if vm.enter(f) is .Some(e) { return e }
+            }
+            0x3F => { vm.stack[sp] = vm.mem.len() / PAGE; vm.sp = sp + 1 }
+            0x40 => {
+                let old = vm.mem.len() / PAGE
+                let more = vm.stack[sp - 1]
+                if old + more > vm.max_pages { vm.stack[sp - 1] = 0xFFFFFFFF } else { vm.grow_to(old + more); vm.stack[sp - 1] = old }
+            }
+            0 => return .Trap("the extension stopped itself")
+            _ => if op.code >= 0x28 && op.code <= 0x35 {
+                let at = vm.stack[sp - 1] + op.b
+                if at + width(op.code) > vm.mem.len() { return .Trap("memory access out of bounds") }
+                vm.stack[sp - 1] = read(vm.mem, op.code, at)
+            } else if op.code >= 0x36 && op.code <= 0x3E {
+                let at = vm.stack[sp - 2] + op.b
+                let v = vm.stack[sp - 1]
+                let w = width(op.code)
+                if at + w > vm.mem.len() { return .Trap("memory access out of bounds") }
+                match w {
+                    1 => vm.mem[at] = v.to_u8()
+                    2 => { vm.mem[at] = v.to_u8(); vm.mem[at + 1] = (v >> 8).to_u8() }
+                    4 => std.bytes.store_u32_le_slice(mut vm.mem, at, v.to_u32())
+                    _ => std.bytes.store_u64_le_slice(mut vm.mem, at, v)
+                }
+                vm.sp = sp - 2
+            } else if op.code >= 0x108 {
+                if vm.bulk(op) is .Some(e) { return e }
+            } else if op.code >= 0x100 {
+                vm.stack[sp - 1] = truncate_sat(op.code - 0x100, vm.stack[sp - 1])
+            } else if effect(op.code.to_u8()) == 0 {
+                vm.stack[sp - 1] = unary(op.code, vm.stack[sp - 1])
+            } else {
+                let (x, y) = (vm.stack[sp - 2], vm.stack[sp - 1])
+                if divides_by_zero(op.code, x, y) { return .Trap("division by zero") }
+                vm.stack[sp - 2] = binary(op.code, x, y)
+                vm.sp = sp - 1
+            }
+        }
+    }
+}
+
+/// Jumps, moving the values the target takes down to its height.
+priv fn Vm.jump_to(mut vm: Vm, op: Op) {
+    let keep = op.b >> 32
+    let to = vm.floors[vm.floors.len() - 1] + (op.b & 0xFFFFFFFF)
+    if keep > 0 && to + keep != vm.sp { for i in 0..keep { vm.stack[to + i] = vm.stack[vm.sp - keep + i] } }
+    vm.sp = to + keep
+    vm.pc = op.a.to_u64()
+}
+
+priv fn Vm.bulk(mut vm: Vm, op: Op) -> Option<Exit> {
+    let sp = vm.sp
+    if op.code == 0x109 || op.code == 0x10D {
+        let i = op.a.to_u64()
+        if op.code == 0x109 { if i < vm.datas.len() { vm.datas[i].1 = 0 } } else if i < vm.elems.len() { vm.elems[i] = [] }
+        return .None
+    }
+    if op.code == 0x110 { vm.stack[sp] = vm.table.len(); vm.sp = sp + 1; return .None }
+    if op.code == 0x10F { vm.sp = sp - 1; vm.stack[sp - 2] = 0xFFFFFFFF; return .None }
+    let (to, from, n) = (vm.stack[sp - 3], vm.stack[sp - 2], vm.stack[sp - 1])
+    vm.sp = sp - 3
+    let far = Option<Exit>.Some(Exit.Trap("memory access out of bounds"))
+    match op.code {
+        0x108 => {
+            let i = op.a.to_u64()
+            if i >= vm.datas.len() { return far }
+            let (at, len) = vm.datas[i]
+            if from + n > len || to + n > vm.mem.len() { return far }
+            for j in 0..n { vm.mem[to + j] = vm.code[at + from + j] }
+        }
+        0x10A => { if to + n > vm.mem.len() || from + n > vm.mem.len() { return far }; vm.mem.copy_within(to, from, n) }
+        0x10B => { if to + n > vm.mem.len() { return far }; let v = from.to_u8(); for j in 0..n { vm.mem[to + j] = v } }
+        0x10C => {
+            let i = op.a.to_u64()
+            if i >= vm.elems.len() || from + n > vm.elems[i].len() || to + n > vm.table.len() { return far }
+            for j in 0..n { vm.table[to + j] = vm.elems[i][from + j] }
+        }
+        0x10E => { if to + n > vm.table.len() || from + n > vm.table.len() { return far }; vm.table.copy_within(to, from, n) }
+        _ => { if to + n > vm.table.len() { return far }; for j in 0..n { vm.table[to + j] = from.to_u32() } }
+    }
+    .None
+}
+
+priv fn f32_of(x: u64) -> f32 { std.f32.from_bits(x.to_u32()) }
+priv fn of_f32(x: f32) -> u64 { x.to_bits().to_u64() }
+priv fn f64_of(x: u64) -> f64 { std.f64.from_bits(x) }
+priv fn flag(b: bool) -> u64 { if b { 1 } else { 0 } }
+priv fn low(x: i32) -> u64 { x.to_u32().to_u64() }
+
+priv fn truncate_sat(k: u16, x: u64) -> u64 {
+    match k {
+        0 => low(f32_of(x).to_i32()), 1 => f32_of(x).to_u32().to_u64(), 2 => low(f64_of(x).to_i32()), 3 => f64_of(x).to_u32().to_u64()
+        4 => f32_of(x).to_i64().to_u64(), 5 => f32_of(x).to_u64(), 6 => f64_of(x).to_i64().to_u64(), _ => f64_of(x).to_u64()
+    }
+}
+
+priv fn unary(code: u16, x: u64) -> u64 {
+    match code {
+        0x67 => x.to_u32().leading_zeros().to_u64()
+        0x68 => x.to_u32().trailing_zeros().to_u64()
+        0x69 | 0x7B => x.popcount()
+        0x79 => x.leading_zeros()
+        0x7A => x.trailing_zeros()
+        0x8B => x & 0x7FFFFFFF
+        0x8C => x ^ 0x80000000
+        0x8D => of_f32(f32_of(x).ceil())
+        0x8E => of_f32(f32_of(x).floor())
+        0x8F => of_f32(f32_of(x).trunc())
+        0x90 => of_f32(f32_of(x).round_ties_even())
+        0x91 => of_f32(f32_of(x).sqrt())
+        0x99 => x & 0x7FFFFFFFFFFFFFFF
+        0x9A => x ^ 0x8000000000000000
+        0x9B => f64_of(x).ceil().to_bits()
+        0x9C => f64_of(x).floor().to_bits()
+        0x9D => f64_of(x).trunc().to_bits()
+        0x9E => f64_of(x).round_ties_even().to_bits()
+        0x9F => f64_of(x).sqrt().to_bits()
+        0xA7 => x & 0xFFFFFFFF
+        0xA8 => low(f32_of(x).to_i32())
+        0xA9 => f32_of(x).to_u32().to_u64()
+        0xAA => low(f64_of(x).to_i32())
+        0xAB => f64_of(x).to_u32().to_u64()
+        0xAC => x.to_i32().to_i64().to_u64()
+        0xAE => f32_of(x).to_i64().to_u64()
+        0xAF => f32_of(x).to_u64()
+        0xB0 => f64_of(x).to_i64().to_u64()
+        0xB1 => f64_of(x).to_u64()
+        0xB2 => of_f32(x.to_i32().to_f32())
+        0xB3 => of_f32(x.to_u32().to_f32())
+        0xB4 => of_f32(x.to_i64().to_f32())
+        0xB5 => of_f32(x.to_f32())
+        0xB6 => of_f32(f64_of(x).to_f32())
+        0xB7 => x.to_i32().to_f64().to_bits()
+        0xB8 => x.to_u32().to_f64().to_bits()
+        0xB9 => x.to_i64().to_f64().to_bits()
+        0xBA => x.to_f64().to_bits()
+        0xBB => f32_of(x).to_f64().to_bits()
+        0xC0 => low(x.to_i8().to_i32())
+        0xC1 => low(x.to_i16().to_i32())
+        0xC2 => x.to_i8().to_i64().to_u64()
+        0xC3 => x.to_i16().to_i64().to_u64()
+        0xC4 => x.to_i32().to_i64().to_u64()
+        // Extending an unsigned number and reinterpreting bits change nothing here.
+        _ => x
+    }
+}
+
+priv fn divides_by_zero(code: u16, x: u64, y: u64) -> bool {
+    match code {
+        0x6D | 0x6F => y.to_u32() == 0 || (code == 0x6D && y.to_u32() == 0xFFFFFFFF && x.to_u32() == 0x80000000)
+        0x6E | 0x70 => y.to_u32() == 0
+        0x7F | 0x81 => y == 0 || (code == 0x7F && y == 0xFFFFFFFFFFFFFFFF && x == 0x8000000000000000)
+        0x80 | 0x82 => y == 0
+        _ => false
+    }
+}
+
+@overflow(wrap)
+priv fn binary(code: u16, x: u64, y: u64) -> u64 {
+    match code {
+        0x48 => flag(x.to_i32() < y.to_i32())
+        0x4B | 0x56 => flag(x > y)
+        0x4A => flag(x.to_i32() > y.to_i32())
+        0x4C => flag(x.to_i32() <= y.to_i32())
+        0x4D | 0x58 => flag(x <= y)
+        0x4E => flag(x.to_i32() >= y.to_i32())
+        0x4F | 0x5A => flag(x >= y)
+        0x53 => flag(x.to_i64() < y.to_i64())
+        0x55 => flag(x.to_i64() > y.to_i64())
+        0x57 => flag(x.to_i64() <= y.to_i64())
+        0x59 => flag(x.to_i64() >= y.to_i64())
+        0x5B => flag(f32_of(x) == f32_of(y))
+        0x5C => flag(f32_of(x) != f32_of(y))
+        0x5D => flag(f32_of(x) < f32_of(y))
+        0x5E => flag(f32_of(x) > f32_of(y))
+        0x5F => flag(f32_of(x) <= f32_of(y))
+        0x60 => flag(f32_of(x) >= f32_of(y))
+        0x61 => flag(f64_of(x) == f64_of(y))
+        0x62 => flag(f64_of(x) != f64_of(y))
+        0x63 => flag(f64_of(x) < f64_of(y))
+        0x64 => flag(f64_of(x) > f64_of(y))
+        0x65 => flag(f64_of(x) <= f64_of(y))
+        0x66 => flag(f64_of(x) >= f64_of(y))
+        0x6C => (x * y) & 0xFFFFFFFF
+        0x6D => low(x.to_i32() / y.to_i32())
+        0x6E => (x.to_u32() / y.to_u32()).to_u64()
+        0x6F => if y.to_u32() == 0xFFFFFFFF { 0 } else { low(x.to_i32() % y.to_i32()) }
+        0x70 => (x.to_u32() % y.to_u32()).to_u64()
+        0x73 | 0x85 => x ^ y
+        0x74 => (x << (y & 31)) & 0xFFFFFFFF
+        0x75 => low(x.to_i32() >> (y & 31).to_i32())
+        0x76 => (x & 0xFFFFFFFF) >> (y & 31)
+        0x77 => x.to_u32().rotate_left(y.to_u32()).to_u64()
+        0x78 => x.to_u32().rotate_right(y.to_u32()).to_u64()
+        0x7C => x + y
+        0x7D => x - y
+        0x7E => x * y
+        0x7F => (x.to_i64() / y.to_i64()).to_u64()
+        0x80 => x / y
+        0x81 => if y == std.u64.MAX { 0 } else { (x.to_i64() % y.to_i64()).to_u64() }
+        0x82 => x % y
+        0x86 => x << (y & 63)
+        0x87 => (x.to_i64() >> (y & 63).to_i64()).to_u64()
+        0x88 => x >> (y & 63)
+        0x89 => x.rotate_left(y)
+        0x8A => x.rotate_right(y)
+        0x92 => of_f32(f32_of(x) + f32_of(y))
+        0x93 => of_f32(f32_of(x) - f32_of(y))
+        0x94 => of_f32(f32_of(x) * f32_of(y))
+        0x95 => of_f32(f32_of(x) / f32_of(y))
+        0x96 => of_f32(f32_of(x).minimum(f32_of(y)))
+        0x97 => of_f32(f32_of(x).maximum(f32_of(y)))
+        0x98 => of_f32(f32_of(x).copysign(f32_of(y)))
+        0xA0 => (f64_of(x) + f64_of(y)).to_bits()
+        0xA1 => (f64_of(x) - f64_of(y)).to_bits()
+        0xA2 => (f64_of(x) * f64_of(y)).to_bits()
+        0xA3 => (f64_of(x) / f64_of(y)).to_bits()
+        0xA4 => f64_of(x).minimum(f64_of(y)).to_bits()
+        0xA5 => f64_of(x).maximum(f64_of(y)).to_bits()
+        _ => f64_of(x).copysign(f64_of(y)).to_bits()
+    }
+}
+
+// ---- memory, for the owner ----
+
+pub fn Vm.u32_at(vm: Vm, at: u64) -> u32 { if at + 4 <= vm.mem.len() { std.bytes.load_u32_le(vm.mem, at) } else { 0 } }
+pub fn Vm.u16_at(vm: Vm, at: u64) -> u16 { if at + 2 <= vm.mem.len() { std.bytes.load_u16_le(vm.mem, at) } else { 0 } }
+pub fn Vm.u8_at(vm: Vm, at: u64) -> u8 { if at < vm.mem.len() { vm.mem[at] } else { 0 } }
+pub fn Vm.set_u32(mut vm: Vm, at: u64, v: u32) { if at + 4 <= vm.mem.len() { std.bytes.store_u32_le_slice(mut vm.mem, at, v) } }
+
+pub fn Vm.bytes_at(vm: Vm, at: u64, n: u64) -> Vec<u8> {
+    if at > vm.mem.len() || n > vm.mem.len() - at { [] } else { vm.mem.view_of()[at..at + n].to_vec() }
+}
+
+pub fn Vm.text_at(vm: Vm, at: u64, n: u64) -> str { std.text.from_utf8_lossy(vm.bytes_at(at, n)) }
+
+pub fn Vm.put(mut vm: Vm, at: u64, bytes: [u8]) {
+    if at > vm.mem.len() || bytes.len() > vm.mem.len() - at { return }
+    for i in 0..bytes.len() { vm.mem[at + i] = bytes[i] }
+}
+
+/// A C string.
+pub fn Vm.cstr(vm: Vm, at: u64) -> str {
+    let end = at
+    while end < vm.mem.len() && vm.mem[end] != 0 && end - at < 4096 { end += 1 }
+    vm.text_at(at, end - at)
+}

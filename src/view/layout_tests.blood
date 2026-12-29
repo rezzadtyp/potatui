@@ -1,0 +1,73 @@
+namespace potatui
+
+test "phase 2: the status bar shows position, encoding, dirt and memory" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.app.rss_kb = 9 * 1024 + 512
+        r.app.branch = "main"
+        r.main()
+        r.click_on("total = 1")
+        let s = r.screen()
+        assert s.contains("Ln 2, Col 9  UTF-8  LF  rs") && s.contains("RSS 9.5 MB") && !s.contains("main*")
+        r.typing("x")
+        assert r.screen().contains("main*")
+    }
+}
+
+test "phase 3: dividers resize the sidebar, the split and the drawer" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.drag((26, 10), (40, 10))
+        assert r.app.layout().side.w == 40
+        r.app.run("pane::SplitRight", r.now)
+        let e = r.app.layout().split_edge
+        r.drag((e.x, 5), (e.x + 10, 5))
+        assert r.app.layout().split_edge.x >= e.x + 9
+        r.app.run("diagnostics::Deploy", r.now)
+        let d = r.app.layout().drawer
+        r.drag((90, d.y), (90, d.y - 5))
+        assert r.app.layout().drawer.h == d.h + 5
+        r.click_on(" _ ")
+        assert !r.app.drawer_open
+    }
+}
+
+test "phase 3: the scrollbar thumb drags" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.write_text("/p/long.txt", "x\n".repeat(500))?
+        r.app.refresh_tree()
+        r.click_on("long.txt")
+        let p = r.app.layout().panes[0]
+        r.drag((p.x + p.w - 1, p.y), (p.x + p.w - 1, p.y + p.h - 1))
+        assert r.app.tabs[0].top == 500
+    }
+}
+
+test "ui: every size draws without a trap" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        r.app.split = true
+        r.app.drawer_open = true
+        r.app.run("command_palette::Toggle", 0)
+        r.app.menu = .Some(ContextMenu { x: 50, y: 20, items: [Item { label: "Cut", detail: "", value: "" }] })
+        for cols in 1..60u64 { for rows in 1..14u64 {
+            r.app.cols = cols
+            r.app.rows = rows
+            let g = terminal.new_grid(cols, rows)
+            r.app.draw(mut g)
+        } }
+    }
+}
+
+test "layout: areas cover the screen with the terminal beside two panes" {
+    for cols in 0..130 { for rows in 0..12 {
+        let l = arrange(LayoutInput { cols, rows, side: .Some(24), drawer: .Some(8), beside: .Some(45), split_pct: .Some(50) })
+        if cols < 90 || rows < 6 { continue }
+        let count: u64 = 0
+        for r in [l.tabs, l.side, l.side_edge, l.panes[0], l.split_edge, l.panes[1], l.drawer_edge, l.drawer, l.status] { count += r.w * r.h }
+        assert count == cols * rows
+    } }
+}

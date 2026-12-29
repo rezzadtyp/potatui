@@ -1,0 +1,87 @@
+namespace potatui
+
+fn Rig.right(mut r: Rig, x: u64, y: u64) needs { std.sys.Fs, Clipboard } {
+    r.mouse(terminal.MOUSE_PRESS, 2, x, y, 0)
+    r.mouse(terminal.MOUSE_RELEASE, 2, x, y, 0)
+}
+
+test "menus: every cell of the screen has a right-click menu that fits and can be closed" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        for (cols, rows) in [(100u64, 30u64), (40, 12)] {
+            for side in [Side.Files, Side.Search, Side.Extensions] { for tab in [DrawerTab.Terminal, DrawerTab.Output, DrawerTab.Problems] {
+                let r = rig()
+                r.app.handle(.Resize { cols, rows }, r.now)
+                r.grid = terminal.new_grid(cols, rows)
+                if side != .Files { let _ = r.app.open("/p/src/main.rs") }
+                r.app.query = "needle"
+                r.app.search()
+                r.app.show_side(side)
+                r.app.show_drawer(tab)
+                for y in 0..rows { for x in 0..cols / 7 {
+                    r.right(x * 7 + y % 7, y)
+                    assert r.app.menu is .Some(_)
+                    r.paint()
+                    r.key(terminal.KEY_UP, 0)
+                    r.paint()
+                    r.key(terminal.KEY_ESCAPE, 0)
+                    assert r.app.menu is .None
+                } }
+            } }
+        }
+    }
+}
+
+test "menus: a tab's menu closes the others and spares unsaved ones" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        for p in ["/p/README.md", "/p/src/main.rs", "/p/src/deep/lib.rs"] { let _ = r.app.open(p) }
+        r.typing("x")
+        r.right(r.find("main.rs").0, 0)
+        assert r.app.shown[0] == 1
+        r.click_on("Close Others")
+        assert r.app.tabs.len() == 2 && r.app.tabs[1].is_dirty() && r.app.toast.contains("Kept 1")
+        r.right(r.find("main.rs").0, 0)
+        r.click_on("Copy Relative Path")
+        assert r.app.jobs.contains(.Osc52("src/main.rs"))
+    }
+}
+
+test "menus: lines between groups are passed over and do nothing" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on("▸ src")
+        let (x, y) = r.find("main.rs")
+        r.right(x, y)
+        r.key(terminal.KEY_DOWN, 0)
+        assert r.app.menu is .Some(m) && m.items[m.picked].label == "New File..."
+        r.click_on("────────")
+        assert r.app.menu is .Some(_)
+        let (lx, ly) = r.find("New Folder...")
+        r.click(lx, ly + 1)
+        assert r.app.menu is .Some(_)
+        r.mouse(terminal.MOUSE_MOVE, 0, r.find("Rename...").0, r.find("Rename...").1, 0)
+        assert r.app.menu is .Some(n) && n.items[n.picked].label == "Rename..."
+        r.click_on("Open ")
+        assert r.app.tabs[0].path == "/p/src/main.rs" && r.app.menu is .None
+    }
+}
+
+test "menus: search results, the terminal and extensions act on what was clicked" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.click_on(" SEARCH ")
+        r.typing("needle")
+        let (x, y) = r.find("// a Needle")
+        r.right(x, y)
+        r.click_on("Open Result")
+        assert r.app.tabs[0].path == "/p/src/deep/lib.rs" && r.app.tabs[0].selected_text() == "Needle"
+        r.app.clip = "ls"
+        r.app.show_drawer(.Terminal)
+        r.right(50, r.app.layout().drawer.y + 3)
+        r.click_on("Paste")
+        assert r.app.jobs.contains(.TerminalInput("ls"))
+        r.right(50, r.app.layout().drawer.y + 3)
+        r.click_on("Close Terminal")
+        assert r.app.shells.len() == 0
+    }
+}

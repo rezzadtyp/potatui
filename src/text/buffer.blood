@@ -1,0 +1,452 @@
+/// One open file: its text, cursor, selection and undo history.
+namespace potatui
+
+pub const TAB_WIDTH: u64 = 4
+/// Typing that continues within this time joins the same undo step.
+priv const COALESCE_MS: u64 = 700
+
+pub struct Edit { pub at: u64, pub removed: Vec<u8>, pub added: Vec<u8> }
+
+/// One state in the undo tree. Undo goes to `parent`; redo goes to `next`, the child used last.
+/// A new edit after an undo adds a sibling, so older branches stay reachable.
+priv struct Revision {
+    parent: u64
+    next: u64 = 0
+    edits: Vec<Edit>
+    before: u64
+    after: u64
+    at_ms: u64
+    typing: bool
+}
+
+pub struct Buffer {
+    pub rope: Rope
+    pub path: str
+    pub crlf: bool
+    pub cursor: u64 = 0
+    /// Where the selection started; equal to `cursor` when nothing is selected.
+    pub anchor: u64 = 0
+    priv goal: Option<u64> = .None
+    pub top: u64 = 0
+    pub left: u64 = 0
+    /// From the settings: columns to a tab stop, whether Tab types spaces, and line numbers.
+    pub tab: u64 = TAB_WIDTH
+    pub spaces: bool = true
+    pub numbers: bool = true
+    priv revs: Vec<Revision>
+    priv rev: u64 = 0
+    priv saved: u64 = 0
+    /// Goes up on each change to the text, so caches know when they are stale.
+    pub version: u64 = 1
+    pub paint: Highlighter = Highlighter {}
+}
+
+pub fn Buffer.new(path: str, bytes: [u8]) -> Buffer { Buffer.load(path, bytes.to_vec()) }
+
+/// A buffer that takes over a file's bytes.
+pub fn Buffer.load(path: str, move bytes: Vec<u8>) -> Buffer {
+    let rope = Rope.from_vec(move bytes)
+    let crlf = rope.line_count() > 1 && rope.line_start(1) >= 2 && rope.byte_at(rope.line_start(1) - 2) == '\r'
+    let revs: Vec<Revision> = []
+    revs.push(Revision { parent: 0, edits: [], before: 0, after: 0, at_ms: 0, typing: false })
+    Buffer { rope: move rope, path: path.clone(), crlf, revs: move revs }
+}
+
+pub fn Buffer.name(b: Buffer) -> str {
+    if b.path.len() == 0 { return "untitled" }
+    let at = b.path.rfind("/") ?? return b.path.clone()
+    b.path[at + 1..]
+}
+
+pub fn Buffer.is_dirty(b: Buffer) -> bool { b.rev != b.saved }
+pub fn Buffer.mark_saved(mut b: Buffer) { b.saved = b.rev; b.revs[b.rev].typing = false }
+pub fn Buffer.text(b: Buffer) -> str { b.rope.text(0, b.rope.len()) }
+
+// ---- columns ----
+
+/// The terminal column of byte `at` in `line`, counting wide clusters and tab stops.
+pub fn col_of_byte(line: str, at: u64, tab: u64 = TAB_WIDTH) -> u64 {
+    let i: u64 = 0
+    let col: u64 = 0
+    while i < line.len() && i < at {
+        let (end, w) = cluster_step(line, i, col, tab)
+        if end > at { return col }
+        col += w
+        i = end
+    }
+    col
+}
+
+/// The byte whose cluster covers `col`. A click on the right half of a wide cluster goes after it.
+pub fn byte_of_col(line: str, col: u64, tab: u64 = TAB_WIDTH) -> u64 {
+    let i: u64 = 0
+    let c: u64 = 0
+    while i < line.len() {
+        let (end, w) = cluster_step(line, i, c, tab)
+        if c + w > col { return if w > 1 && (col - c) * 2 >= w { end } else { i } }
+        c += w
+        i = end
+    }
+    i
+}
+
+/// The end of the cluster at `i`, and its width when it starts in column `col`.
+pub fn cluster_step(line: str, i: u64, col: u64, tab: u64 = TAB_WIDTH) -> (u64, u64) {
+    if line.byte(i) == '\t' { return (i + 1, tab - col % tab) }
+    let c = std.text.cluster_at(line, i)
+    (c.end, std.num.max(c.width, 1))
+}
+
+// ---- cursor and selection ----
+
+pub fn Buffer.line(b: Buffer) -> u64 { b.rope.line_of(b.cursor) }
+
+pub fn Buffer.col(b: Buffer) -> u64 {
+    let line = b.line()
+    col_of_byte(b.rope.line_text(line), b.cursor - b.rope.line_start(line), b.tab)
+}
+
+pub fn Buffer.at(b: Buffer, line: u64, col: u64) -> u64 {
+    let l = std.num.min(line, b.rope.line_count() - 1)
+    b.rope.line_start(l) + byte_of_col(b.rope.line_text(l), col, b.tab)
+}
+
+pub fn Buffer.selection(b: Buffer) -> Option<(u64, u64)> {
+    if b.cursor == b.anchor { return .None }
+    .Some((std.num.min(b.cursor, b.anchor), std.num.max(b.cursor, b.anchor)))
+}
+
+pub fn Buffer.selected_text(b: Buffer) -> str {
+    let .Some(s) = b.selection() else { return "" }
+    b.rope.text(s.0, s.1)
+}
+
+pub fn Buffer.move_to(mut b: Buffer, at: u64, extend: bool) {
+    b.cursor = std.num.min(at, b.rope.len())
+    if !extend { b.anchor = b.cursor }
+    b.goal = .None
+}
+
+pub fn Buffer.select(mut b: Buffer, from: u64, to: u64) {
+    b.anchor = std.num.min(from, b.rope.len())
+    b.cursor = std.num.min(to, b.rope.len())
+    b.goal = .None
+}
+
+fn is_word(c: u8) -> bool { c == '_' || c >= 128 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+/// The word at `at` (or the run of spaces or punctuation there).
+pub fn Buffer.word_at(b: Buffer, at: u64) -> (u64, u64) {
+    let line = b.rope.line_of(at)
+    let lo = b.rope.line_start(line)
+    let hi = b.rope.line_end(line)
+    if lo == hi { return (lo, lo) }
+    let text = b.rope.bytes(lo, hi)
+    let k = std.num.min(at - lo, text.len() - 1)
+    let class = char_class(text[k])
+    let from = k
+    while from > 0 && char_class(text[from - 1]) == class { from -= 1 }
+    let to = k + 1
+    while to < text.len() && char_class(text[to]) == class { to += 1 }
+    (lo + from, lo + to)
+}
+
+/// The part of the word before the cursor.
+pub fn Buffer.word_before(b: Buffer) -> (u64, u64) {
+    let from = b.cursor
+    while from > 0 && is_word(b.rope.byte_at(from - 1)) { from -= 1 }
+    (from, b.cursor)
+}
+
+priv fn char_class(c: u8) -> u8 { if is_word(c) { 0 } else if c == ' ' || c == '\t' { 1 } else { 2 } }
+
+pub enum Motion { Left, Right, Up, Down, WordLeft, WordRight, Home, End, PageUp, PageDown, Top, Bottom }
+
+pub fn Buffer.go(mut b: Buffer, m: Motion, extend: bool, page: u64) {
+    if !extend && b.selection() is .Some(s) {
+        match m {
+            .Left => { b.move_to(s.0, false); return }
+            .Right => { b.move_to(s.1, false); return }
+            _ => ()
+        }
+    }
+    let line = b.line()
+    let start = b.rope.line_start(line)
+    let end = b.rope.line_end(line)
+    match m {
+        .Left => {
+            if b.cursor > start {
+                let text = b.rope.line_text(line)
+                let at = start + std.text.prev_grapheme(text, b.cursor - start)
+                b.move_to(at, extend)
+            } else if line > 0 { let at = b.rope.line_end(line - 1); b.move_to(at, extend) } else { b.move_to(0, extend) }
+        }
+        .Right => {
+            if b.cursor < end {
+                let text = b.rope.line_text(line)
+                let at = start + std.text.next_grapheme(text, b.cursor - start)
+                b.move_to(at, extend)
+            } else { let at = b.rope.line_start(line + 1); b.move_to(at, extend) }
+        }
+        .Up => b.go_line(if line > 0 { line - 1 } else { 0 }, line == 0, extend)
+        .Down => b.go_line(line + 1, false, extend)
+        .PageUp => b.go_line(if line > page { line - page } else { 0 }, false, extend)
+        .PageDown => b.go_line(line + page, false, extend)
+        .WordLeft => {
+            let at = b.cursor
+            while at > 0 && char_class(b.rope.byte_at(at - 1)) != 0 { at -= 1 }
+            while at > 0 && is_word(b.rope.byte_at(at - 1)) { at -= 1 }
+            b.move_to(at, extend)
+        }
+        .WordRight => {
+            let at = b.cursor
+            let n = b.rope.len()
+            while at < n && char_class(b.rope.byte_at(at)) != 0 { at += 1 }
+            while at < n && is_word(b.rope.byte_at(at)) { at += 1 }
+            b.move_to(at, extend)
+        }
+        .Home => {
+            let k = start
+            while k < end && char_class(b.rope.byte_at(k)) == 1 { k += 1 }
+            b.move_to(if b.cursor == k { start } else { k }, extend)
+        }
+        .End => b.move_to(end, extend)
+        .Top => b.move_to(0, extend)
+        .Bottom => { let at = b.rope.len(); b.move_to(at, extend) }
+    }
+}
+
+priv fn Buffer.go_line(mut b: Buffer, line: u64, to_start: bool, extend: bool) {
+    if to_start { b.move_to(0, extend); return }
+    if line >= b.rope.line_count() { let at = b.rope.len(); b.move_to(at, extend); return }
+    let goal = b.goal ?? b.col()
+    let at = b.at(line, goal)
+    b.move_to(at, extend)
+    b.goal = .Some(goal)
+}
+
+// ---- edits ----
+
+priv fn Buffer.patch(mut b: Buffer, at: u64, remove: u64, add: [u8]) {
+    let line = b.rope.line_of(at)
+    b.paint.forget_from(line)
+    b.paint.edited(at, remove, add.len())
+    b.rope.delete(at, at + remove)
+    b.rope.insert(at, add)
+    b.version += 1
+}
+
+/// Replaces `from..to` with `add` as one undo step and puts the cursor after it. `typing` steps
+/// join the one before when they continue it in time and place.
+pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, add: [u8], now_ms: u64, typing: bool) {
+    let hi = std.num.min(to, b.rope.len())
+    let lo = std.num.min(from, hi)
+    if lo == hi && add.len() == 0 { return }
+    let removed = b.rope.bytes(lo, hi)
+    let before = b.cursor
+    let after = lo + add.len()
+    b.patch(lo, hi - lo, add)
+    b.cursor = after
+    b.anchor = after
+    b.goal = .None
+    let r = b.rev
+    let last = b.revs[r].edits.len()
+    let joins = typing && r != 0 && r != b.saved && b.revs[r].typing && b.revs[r].next == 0 && last == 1
+        && now_ms - std.num.min(b.revs[r].at_ms, now_ms) <= COALESCE_MS && count_breaks(add) == 0
+    if joins {
+        let e = 0u64
+        let e_at = b.revs[r].edits[e].at
+        let e_len = b.revs[r].edits[e].added.len()
+        if hi == lo && lo == e_at + e_len && b.revs[r].edits[e].removed.len() == 0 {
+            b.revs[r].edits[e].added.push_bytes(add)
+            b.revs[r].after = after
+            b.revs[r].at_ms = now_ms
+            return
+        }
+        if add.len() == 0 && e_len == 0 && hi == e_at {
+            let whole = removed.clone()
+            whole.push_bytes(b.revs[r].edits[e].removed)
+            b.revs[r].edits[e] = Edit { at: lo, removed: move whole, added: [] }
+            b.revs[r].after = after
+            b.revs[r].at_ms = now_ms
+            return
+        }
+    }
+    let edits: Vec<Edit> = []
+    edits.push(Edit { at: lo, removed: move removed, added: add.to_vec() })
+    b.commit(move edits, before, after, now_ms, typing)
+}
+
+priv fn Buffer.commit(mut b: Buffer, move edits: Vec<Edit>, before: u64, after: u64, now_ms: u64, typing: bool) {
+    let id = b.revs.len()
+    b.revs.push(Revision { parent: b.rev, edits: move edits, before, after, at_ms: now_ms, typing })
+    b.revs[b.rev].next = id
+    b.rev = id
+}
+
+pub fn Buffer.undo(mut b: Buffer) -> bool {
+    let r = b.rev
+    if r == 0 { return false }
+    let edits = b.revs[r].edits.clone()
+    let i = edits.len()
+    while i > 0 {
+        i -= 1
+        b.patch(edits[i].at, edits[i].added.len(), edits[i].removed)
+    }
+    let at = b.revs[r].before
+    b.revs[r].typing = false
+    b.rev = b.revs[r].parent
+    b.move_to(at, false)
+    true
+}
+
+pub fn Buffer.redo(mut b: Buffer) -> bool {
+    let r = b.revs[b.rev].next
+    if r == 0 { return false }
+    let edits = b.revs[r].edits.clone()
+    for e in edits { b.patch(e.at, e.removed.len(), e.added) }
+    let at = b.revs[r].after
+    b.rev = r
+    b.move_to(at, false)
+    true
+}
+
+/// Makes redo follow the next older branch from here. Returns false when there is only one.
+pub fn Buffer.switch_branch(mut b: Buffer) -> bool {
+    let now = b.revs[b.rev].next
+    let n = b.revs.len()
+    for step in 1..n {
+        let k = (now + n - step) % n
+        if k != 0 && b.revs[k].parent == b.rev && k != now {
+            b.revs[b.rev].next = k
+            return true
+        }
+    }
+    false
+}
+
+/// Types `s` over the selection. Line breaks take the file's own form.
+pub fn Buffer.type_text(mut b: Buffer, s: str, now_ms: u64, typing: bool) {
+    let (from, to) = b.selection() ?? (b.cursor, b.cursor)
+    let clean = s.replace("\r\n", "\n").replace("\r", "\n")
+    let text = if b.crlf { clean.replace("\n", "\r\n") } else { move clean }
+    b.replace(from, to, text, now_ms, typing && from == to)
+}
+
+/// Starts a new line with the indentation of this one, one step deeper after an opening bracket
+/// or when the language says so (`deeper`).
+pub fn Buffer.newline(mut b: Buffer, now_ms: u64, deeper: bool = false) {
+    let line = b.line()
+    let start = b.rope.line_start(line)
+    let text = "\n"
+    let k = start
+    while k < b.cursor && char_class(b.rope.byte_at(k)) == 1 { text.push_byte(b.rope.byte_at(k)); k += 1 }
+    if b.cursor > start {
+        let c = b.rope.byte_at(b.cursor - 1)
+        if deeper || c == '{' || c == '(' || c == '[' { text.push(b.indent()) }
+    }
+    b.type_text(text, now_ms, false)
+}
+
+pub fn Buffer.backspace(mut b: Buffer, now_ms: u64) {
+    if b.selection() is .Some(s) { b.replace(s.0, s.1, "", now_ms, false); return }
+    let to = b.cursor
+    if to == 0 { return }
+    b.go(.Left, false, 0)
+    let from = b.cursor
+    b.cursor = to
+    b.replace(from, to, "", now_ms, true)
+}
+
+pub fn Buffer.delete_forward(mut b: Buffer, now_ms: u64) {
+    if b.selection() is .Some(s) { b.replace(s.0, s.1, "", now_ms, false); return }
+    let from = b.cursor
+    b.go(.Right, false, 0)
+    let to = b.cursor
+    b.cursor = from
+    b.replace(from, to, "", now_ms, false)
+}
+
+/// Adds or removes `prefix` at the start of each selected line, as one undo step.
+pub fn Buffer.toggle_prefix(mut b: Buffer, prefix: str, now_ms: u64) {
+    let (from, to) = b.selection() ?? (b.cursor, b.cursor)
+    let first = b.rope.line_of(from)
+    let last = b.rope.line_of(if to > from { to - 1 } else { to })
+    let all = true
+    for l in first..=last {
+        let t = b.rope.line_text(l).trim()
+        if t.len() > 0 && !t.starts_with(prefix.trim()) { all = false }
+    }
+    let edits: Vec<Edit> = []
+    let before = b.cursor
+    for l in first..=last {
+        let text = b.rope.line_text(l)
+        let ind: u64 = 0
+        while ind < text.len() && char_class(text.byte(ind)) == 1 { ind += 1 }
+        if ind == text.len() { continue }
+        let at = b.rope.line_start(l) + ind
+        if all {
+            let n = if text[ind..].starts_with(prefix) { prefix.len() } else { prefix.trim().len() }
+            let removed = b.rope.bytes(at, at + n)
+            b.patch(at, n, "")
+            edits.push(Edit { at, removed: move removed, added: [] })
+        } else {
+            b.patch(at, 0, prefix)
+            edits.push(Edit { at, removed: [], added: std.bytes.of_str(prefix) })
+        }
+    }
+    if edits.len() == 0 { return }
+    let a = b.rope.line_start(first)
+    let z = b.rope.line_end(last)
+    if from == to { b.move_to(z, false) } else { b.select(a, z) }
+    let after = b.cursor
+    b.commit(move edits, before, after, now_ms, false)
+}
+
+/// What the Tab key types.
+pub fn Buffer.indent(b: Buffer) -> str { if b.spaces { std.text.repeat(" ", b.tab) } else { "\t" } }
+
+/// Drops spaces at the ends of lines and ends the file with a line break, as one undo step.
+pub fn Buffer.tidy(mut b: Buffer, trim: bool, newline: bool, now_ms: u64) {
+    let edits: Vec<Edit> = []
+    let before = b.cursor
+    let line = b.line()
+    let at = b.cursor - b.rope.line_start(line)
+    let last = b.rope.line_count() - 1
+    if trim {
+        for l in 0..=last {
+            let text = b.rope.line_text(l)
+            let keep = text.trim_end().len()
+            if keep == text.len() { continue }
+            let from = b.rope.line_start(l) + keep
+            let removed = b.rope.bytes(from, from + text.len() - keep)
+            b.patch(from, text.len() - keep, "")
+            edits.push(Edit { at: from, removed: move removed, added: [] })
+        }
+    }
+    if newline && b.rope.line_text(last).len() > 0 {
+        let end = b.rope.len()
+        let add = if b.crlf { "\r\n" } else { "\n" }
+        b.patch(end, 0, add)
+        edits.push(Edit { at: end, removed: [], added: std.bytes.of_str(add) })
+    }
+    if edits.len() == 0 { return }
+    let to = std.num.min(b.rope.line_start(line) + at, b.rope.line_end(line))
+    b.move_to(to, false)
+    b.commit(move edits, before, to, now_ms, false)
+}
+
+/// Scrolls so the cursor is inside a view of `rows` by `cols`.
+pub fn Buffer.reveal(mut b: Buffer, rows: u64, cols: u64) {
+    let line = b.line()
+    let col = b.col()
+    if line < b.top { b.top = line }
+    if rows > 0 && line >= b.top + rows { b.top = line + 1 - rows }
+    if col < b.left { b.left = col }
+    if cols > 0 && col >= b.left + cols { b.left = col + 1 - cols }
+}
+
+pub fn Buffer.scroll(mut b: Buffer, by: i64) {
+    let max = (b.rope.line_count() - 1).to_i64()
+    b.top = std.num.clamp(b.top.to_i64() + by, 0, max).to_u64()
+}

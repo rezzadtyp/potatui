@@ -1,0 +1,58 @@
+/// Find in the file that is shown.
+namespace potatui
+
+/// Where `q` is in `text`. A query without capitals matches both cases.
+pub fn matches(text: str, q: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if q.len() == 0 { return out }
+    let small = std.text.ascii_lower_str(q) == q
+    let hay = if small { std.text.ascii_lower_str(text) } else { text.clone() }
+    let from: u64 = 0
+    loop {
+        let at = hay.find_from(q, from) ?? break
+        out.push(at)
+        from = at + q.len()
+    }
+    out
+}
+
+/// Selects the first match from where the find bar was opened, or goes back there without one.
+fn App.find_first(mut a: App) {
+    let .Some(t) = a.current() else { return }
+    let from = a.find_from
+    if !a.find_from_byte(from, true) { a.tabs[t].move_to(from, false); a.reveal_cursor() }
+}
+
+fn App.find_step(mut a: App, forward: bool, now: u64) needs { std.sys.Fs, Clipboard } {
+    if a.find.len() == 0 { if !(a.palette is .Some(_)) { a.run("buffer_search::Deploy", now) }; return }
+    let .Some(t) = a.current() else { return }
+    let from = if a.tabs[t].selection() is .Some(s) { if forward { s.0 + 1 } else { s.0 } } else { a.tabs[t].cursor }
+    let found = a.find_from_byte(from, forward)
+    // Typing more continues from the match that was stepped to.
+    if a.tabs[t].selection() is .Some(s) { a.find_from = s.0 }
+    if a.palette is .None { a.say(if found { "${a.find_at} of ${a.find_count}" } else { "No results for ${a.find}" }) }
+}
+
+/// Selects the nearest match at or after `from`, or before it, going round the ends of the file.
+priv fn App.find_from_byte(mut a: App, from: u64, forward: bool) -> bool {
+    let .Some(t) = a.current() else { return false }
+    let all = matches(a.tabs[t].text(), a.find)
+    let n = all.len()
+    a.find_count = n
+    a.find_at = 0
+    if n == 0 { return false }
+    let before: u64 = 0
+    while before < n && all[before] < from { before += 1 }
+    let i = if forward { before % n } else { (before + n - 1) % n }
+    a.find_at = i + 1
+    a.tabs[t].select(all[i], all[i] + a.find.len())
+    let line = a.tabs[t].line()
+    let pane = a.layout().panes[a.pane]
+    let h = pane.h
+    let y = pane.y + less(line, a.tabs[t].top)
+    let bar = find_box(pane)
+    // A third of the way down is clear of the find bar.
+    if line < a.tabs[t].top || y >= pane.y + h || (y >= bar.y && y < bar.y + bar.h) { a.tabs[t].top = less(line, h / 3) }
+    a.reveal_cursor()
+    true
+}

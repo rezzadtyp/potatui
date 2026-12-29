@@ -1,0 +1,144 @@
+/// Language servers, and the extensions that choose and start them.
+namespace potatui
+
+/// Starts the server for a file, once. A file of another language replaces it.
+fn Desk.open_lsp(mut d: Desk, mut a: App, path: str) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    if a.lsp_paused { return }
+    let argv = a.server_of(path)
+    // An extension that serves this language is asked first.
+    if a.asks_extensions(path) && a.ext.server_for(path) is .Some(s) {
+        if !a.ext.suspended && a.ext.installed[s.0].exec {
+            let key = "${a.ext.installed[s.0].manifest.id}/${s.1}"
+            if d.seeking == key { return }
+            d.stop(.Guest)
+            d.seeking = key
+            d.kind = language_of(path)
+            d.ask_guest(mut a, s.0, s.1, s.2)
+            return
+        }
+        if argv.len() == 0 { a.say(if a.ext.suspended { "The extension host is suspended" } else { "This extension may not start programs (process:exec)" }) }
+    }
+    if argv.len() == 0 || argv == d.lsp.argv { return }
+    d.seeking = ""
+    d.begin_lsp(mut a, argv, [], "", "null")
+}
+
+priv fn Desk.guest(d: Desk, id: str) -> Option<u64> { d.guests.find_index({ g => g.id == id }) }
+
+/// Starts an extension's code if it is not running and asks it for its server's command.
+priv fn Desk.ask_guest(mut d: Desk, mut a: App, i: u64, server: str, language: str) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    let id = a.ext.installed[i].manifest.id.clone()
+    if !good_id(id) { return }
+    if d.guest(id) is .None {
+        let work = std.path.join(std.path.join(d.cache, "work"), id)
+        try {
+            let wasm = std.sys.Fs.read(std.path.join(a.ext.installed[i].dir, "extension.wasm"))?
+            d.guests.push(ExtHost.start(a.ext.installed[i], wasm, work, a.root, d.path)?)
+        } catch { BadModule { why } => { a.say("$id: $why"); return }, std.sys.IoError { .. } => { a.say("$id: its code cannot be read"); return } }
+    }
+    let g = d.guest(id) ?? return
+    d.guests[g].exec = a.ext.installed[i].exec
+    d.guests[g].download = a.ext.installed[i].download
+    d.guests[g].npm = a.ext.installed[i].npm
+    a.lsp_status = "Finding"
+    let t = d.guests[g].command(server, language)
+    d.turn(mut a, g, server, t)
+}
+
+/// Acts on what a guest said: a command to run, a failure, or work to do for it first.
+priv fn Desk.turn(mut d: Desk, mut a: App, g: u64, server: str, t: Turn) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    let id = d.guests[g].id.clone()
+    let work = std.path.join(std.path.join(d.cache, "work"), id)
+    let part = std.path.join(d.cache, "guest-$id.part")
+    d.want = .None
+    d.placed = false
+    d.said = []
+    match t {
+        .Command { argv, env } => {
+            let full = argv.clone()
+            if full[0].contains("/") && !full[0].starts_with("/") { full[0] = std.path.join(work, full[0]) }
+            let options = d.guests[g].options(server)
+            a.toast = ""
+            let kind = d.kind.clone()
+            d.begin_lsp(mut a, full, env, kind, options)
+        }
+        .Failed(why) => {
+            a.lsp_status = "None"
+            a.say(if d.guests[g].refused.len() > 0 { "$id needs ${d.guests[g].refused}, which is off" } else { "$id: $why" })
+            d.guests[g].refused = ""
+        }
+        .Wait(w) => {
+            let argv: Vec<str> = match w {
+                .Release { repo, tag, pre, .. } => {
+                    if github_repo("https://github.com/$repo") is .None || (tag.len() > 0 && !good_id(tag)) { d.answer(mut a, g, false); return }
+                    curl("https://api.github.com/repos/$repo/releases${if tag.len() > 0 { "/tags/$tag" } else if pre { "" } else { "/latest" }}", part, false)
+                }
+                .Download { url, .. } => curl(url, part, false)
+                .Run { argv } => argv.clone()
+                .Executable { path } => ["chmod", "755", path.clone()]
+                .NpmLatest { name } => ["npm", "view", "--", name.clone(), "version"]
+                .NpmInstall { name, version } => ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund", "--", "$name@$version"]
+            }
+            a.lsp_status = match w { .Run { .. } | .Executable { .. } => "Preparing", _ => "Downloading" }
+            d.want = .Some(w.clone())
+            if !d.start(mut a, .Guest, id, argv, work, 24, 200) { d.answer(mut a, g, false) }
+        }
+    }
+}
+
+/// A program a guest waited for has ended.
+fn Desk.guest_done(mut d: Desk, mut a: App, id: str, ok: bool) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    let g = d.guest(id) ?? return
+    if d.want is .Some(w) {
+        if w is .Download { to, kind, .. } {
+            if ok && !d.placed {
+                let part = std.path.join(d.cache, "guest-$id.part")
+                let run: Vec<str> = []
+                try {
+                    run = place_download(std.sys.Fs.read(part)?, to, kind)?
+                    std.sys.Fs.remove(part)?
+                } catch { _ => { d.answer(mut a, g, false); return } }
+                d.placed = true
+                let _ = std.mem.trim_heap()
+                if run.len() > 0 {
+                    let argv: Vec<str> = ["chmod", "755"]
+                    argv.append_move(move run)
+                    if d.start(mut a, .Guest, id, argv, "/", 24, 80) { return }
+                }
+            }
+        }
+    }
+    d.answer(mut a, g, ok)
+}
+
+/// Gives a guest the result of what it waited for and lets it go on.
+fn Desk.answer(mut d: Desk, mut a: App, g: u64, ok: bool) needs { pty.PtySys, std.os.EpollSys, std.os.Libc, std.sys.Fs } {
+    let w = d.want.take() ?? return
+    let said = std.text.from_utf8_lossy(d.said).replace("\r\n", "\n")
+    let server = d.seeking[(d.seeking.rfind("/") ?? return) + 1..].clone()
+    let t = match w {
+        .Release { .. } => {
+            let text = std.sys.Fs.read_text(std.path.join(d.cache, "guest-${d.guests[g].id}.part")) ?? ""
+            d.guests[g].finish_release(if ok { parse_release(text) } else { .None })
+        }
+        .Run { .. } => d.guests[g].finish_run(.Some(if ok { 0 } else { 1 }), said, "")
+        .NpmLatest { .. } => d.guests[g].finish_text(if ok { .Some(said.trim()) } else { .None })
+        _ => d.guests[g].finish(if ok { .None } else { .Some("it did not work") })
+    }
+    d.turn(mut a, g, server, t)
+}
+
+/// Starts a language server.
+priv fn Desk.begin_lsp(mut d: Desk, mut a: App, argv: Vec<str>, env: Vec<(str, str)>, kind: str, options: str) needs { pty.PtySys, std.os.EpollSys, std.os.Libc } {
+    d.stop(.Lsp)
+    a.problems = []
+    let full: Vec<str> = ["sh", "-c", "stty raw -echo && printf '\\001' && exec \"$$@\" 2>/dev/null", "sh"]
+    for x in argv { full.push(x.clone()) }
+    let root = a.root.clone()
+    d.lsp = Lsp.start(argv, root, options)
+    d.lsp.kind = kind.clone()
+    a.lsp_status = "Starting"
+    if d.start(mut a, .Lsp, "", full, root, 24, 80, env) {
+        for i in 0..d.procs.len_linear() { if d.procs[i].kind == .Lsp { d.procs[i].raw = false } }
+    }
+}

@@ -1,0 +1,26 @@
+namespace potatui
+
+test "shell: keys are sent as xterm sends them" {
+    assert shell_bytes('c', terminal.MOD_CTRL, false) == [3]
+    assert shell_bytes(terminal.KEY_UP, 0, false).to_str()? == "\x1b[A"
+    assert shell_bytes(terminal.KEY_UP, 0, true).to_str()? == "\x1bOA"
+    assert shell_bytes(terminal.KEY_LEFT, terminal.MOD_CTRL, false).to_str()? == "\x1b[1;5D"
+    assert shell_bytes(terminal.KEY_BACKSPACE, 0, false) == [127]
+    assert shell_bytes('é', 0, false).to_str()? == "é"
+}
+
+test "output: lines lose colours and progress rewrites" {
+    let lines: Vec<str> = []
+    add_output(mut lines, "\x1b[31mred\x1b[0m one\r\ntwo 10%\rtwo 99%\r\nlast")
+    assert lines == ["red one", "two 99%", "last"]
+}
+
+test "run: the build command follows the project's files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        assert build_command("/p") is .None
+        std.sys.write_text("/p/Makefile", "all:\n")?
+        let .Some(c) = build_command("/p") else { return }
+        assert c == ["make"]
+    }
+}

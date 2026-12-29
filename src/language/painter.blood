@@ -1,0 +1,122 @@
+/// Reads open files with their extension's grammar, a few milliseconds at a time, so typing never
+/// waits. Until a file has been read, the built-in lexer colours it.
+namespace potatui
+
+struct Loaded { file: str, g: Grammar, marks: Query, steps: Query }
+
+pub struct Painter {
+    loaded: Vec<Loaded> = []
+    job: Option<Parser> = .None
+    path: str = ""
+    version: u64 = 0
+    /// When the text last changed.
+    since: u64 = 0
+    broken: Vec<str> = []
+    /// How long the last file took, in milliseconds of work.
+    pub spent: u64 = 0
+}
+
+/// A pause in typing before a file is read again.
+priv const QUIET_MS: u64 = 120
+priv const SLICE_NS: u64 = 5_000_000
+priv const MAX_FILE: u64 = 2_000_000
+
+/// The shown tab that needs reading, with its language.
+priv fn Painter.next(p: Painter, a: App) -> Option<(u64, u64)> {
+    if a.ext.suspended { return .None }
+    for k in 0..if a.split { 2u64 } else { 1 } {
+        let t = a.shown[k]
+        if t >= a.tabs.len() || a.tabs[t].paint.read == a.tabs[t].version || a.tabs[t].rope.len() > MAX_FILE { continue }
+        let l = a.ext.language_for(a.tabs[t].path) ?? continue
+        let file: view str = a.ext.languages[l].grammar_file
+        if file.len() > 0 && !p.broken.contains(file) { return .Some((t, l)) }
+    }
+    .None
+}
+
+/// The shown tab whose built-in colours are still a guess.
+priv fn guessed_tab(a: App) -> Option<u64> {
+    for k in 0..if a.split { 2u64 } else { 1 } {
+        let t = a.shown[k]
+        if t < a.tabs.len() && a.tabs[t].paint.read == 0 && a.tabs[t].paint.guessed { return .Some(t) }
+    }
+    .None
+}
+
+/// Milliseconds until there is work, or nothing when there is none.
+pub fn Painter.due(p: Painter, a: App, now: u64) -> Option<u64> {
+    let (t, _) = p.next(a) ?? return if guessed_tab(a) is .Some(_) { .Some(0) } else { .None }
+    let b: view Buffer = a.tabs[t]
+    if b.path != p.path || b.version != p.version { return .Some(if b.paint.read == 0 { 0 } else { QUIET_MS }) }
+    .Some(if b.paint.read == 0 || p.job is .Some(_) { 0 } else { less(p.since + QUIET_MS, now) })
+}
+
+/// Does one slice of work. Returns true when a file got new colours.
+pub fn Painter.tick(mut p: Painter, mut a: App, now: u64) -> bool needs { std.sys.Fs } {
+    // A grammar's colours would replace the lexer's, so they go first.
+    if p.next(a) is .None { if guessed_tab(a) is .Some(t) { if a.tabs[t].check_guess(SLICE_NS) { return true } } }
+    if a.ext.suspended {
+        if p.loaded.len() == 0 { return false }
+        p.loaded = []
+        p.job = .None
+        p.path = ""
+        for i in 0..a.tabs.len() { a.tabs[i].paint.read = 0 }
+        return true
+    }
+    let (t, l) = p.next(a) ?? return false
+    let file = a.ext.languages[l].grammar_file.clone()
+    if a.tabs[t].path != p.path || a.tabs[t].version != p.version {
+        p.path = a.tabs[t].path.clone()
+        p.version = a.tabs[t].version
+        p.since = now
+        p.job = .None
+        if a.tabs[t].paint.read != 0 { return false }
+    }
+    if p.job is .None && a.tabs[t].paint.read != 0 && now < p.since + QUIET_MS { return false }
+    let t0 = std.perf.now_ns()
+    try {
+        let k = p.load(a, l, file)?
+        if p.job is .None {
+            p.spent = 0
+            p.job = .Some(p.loaded[k].g.parse(a.tabs[t].rope.bytes(0, a.tabs[t].rope.len()))?)
+        }
+        let job = p.job.take() ?? return false
+        let done = false
+        while !done && std.perf.now_ns() - t0 < SLICE_NS { done = job.step(mut p.loaded[k].g, 32)? }
+        p.spent += (std.perf.now_ns() - t0) / 1000
+        if !done { p.job = .Some(move job); return false }
+        let tree = job.tree(p.loaded[k].g)
+        let x: view Loaded = p.loaded[k]
+        a.tabs[t].paint.runs = x.marks.runs(tree, x.marks.run(tree, 0, tree.nodes.len()))
+        a.tabs[t].paint.captures = x.marks.captures.clone()
+        a.tabs[t].paint.deeper = x.steps.indents(tree)
+        a.tabs[t].paint.read = a.tabs[t].version
+        p.spent += (std.perf.now_ns() - t0) / 1000
+        true
+    } catch { BadModule { why } => {
+        p.broken.push(file.clone())
+        p.job = .None
+        a.tabs[t].paint.read = 0
+        a.say("Grammar ${file_name(file)}: $why")
+        true
+    } }
+}
+
+/// Loads a grammar the first time a file needs it, and drops ones no open tab uses.
+priv fn Painter.load(mut p: Painter, a: App, l: u64, file: str) -> u64 needs { std.sys.Fs } fails { BadModule } {
+    if p.loaded.find_index({ x => x.file == file }) is .Some(k) { return k }
+    let used: Vec<str> = []
+    for b in a.tabs { if a.ext.language_for(b.path) is .Some(i) { used.push(a.ext.languages[i].grammar_file.clone()) } }
+    p.loaded.retain { x => used.contains(x.file) }
+    let bytes = std.sys.Fs.read(file) ?? fail BadModule { why: "the file cannot be read" }
+    let lang: view Language = a.ext.languages[l]
+    let g = Grammar.load(bytes, lang.grammar.replace("-", "_"))?
+    let marks = Query.parse(lang.highlights, g)
+    let steps = Query.parse(lang.indents, g)
+    p.loaded.push(Loaded { file: file.clone(), g: move g, marks, steps })
+    p.loaded.len() - 1
+}
+
+/// Memory the grammars hold.
+pub fn Painter.kb(p: Painter) -> u64 { let n: u64 = 0; for x in p.loaded { n += x.g.kb() }; n }
+pub fn Painter.count(p: Painter) -> u64 { p.loaded.len() }

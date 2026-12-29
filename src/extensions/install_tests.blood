@@ -1,0 +1,47 @@
+namespace potatui
+
+priv fn archive(files: Vec<(str, str)>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let w = tar.Writer.for_format(.Pax, tar.Options { validate_paths: false })
+    try {
+        for (path, body) in files { w.write_entry(tar.Header.file(path, body.len()), body, mut out)? }
+        w.finish(mut out)?
+    } catch { _ => () }
+    std.compress.gzip.compress(out)
+}
+
+test "install: an archive is unpacked, loaded, replaced and removed" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        std.sys.Fs.make_dir_all("/x")?
+        let a = App.new("/x", 80, 24)
+        put_extension("/x", "e", unpack(archive([("./extension.toml", "id='e'\nversion='1'"), ("themes/t.json", "{\"themes\":[{\"name\":\"T\",\"style\":{}}]}")]))?)?
+        a.reload_extensions("/x")
+        assert a.ext.installed.len() == 1 && a.ext.themes.len() == 1
+        put_extension("/x", "e", unpack(archive([("extension.toml", "id='e'\nversion='2'")]))?)?
+        a.reload_extensions("/x")
+        assert a.ext.installed[0].manifest.version == "2" && a.ext.themes.len() == 0
+        drop_extension("/x", "e")?
+        a.reload_extensions("/x")
+        assert a.ext.installed.len() == 0
+    }
+}
+
+test "install: a wrong checksum is refused" {
+    let good = "HTTP/2 200\r\netag: \"${std.text.to_hex(std.crypto.md5("data").to_vec())}\"\r\n"
+    verify("data", good)?
+    assert (try { verify("dat4", good)?; false } catch { BadExtension { .. } => true })
+}
+
+test "install: archives cannot write outside their folder" {
+    assert (try { let _ = unpack(archive([("../evil", "x")]))?; false } catch { BadExtension { .. } => true })
+    assert !good_id("../x") && !good_id("") && !good_id(".new") && good_id("one-dark_pro.2")
+}
+
+test "install: GitHub addresses and archives" {
+    assert (github_repo("https://github.com/zed-extensions/toml.git") ?? "") == "zed-extensions/toml"
+    assert github_repo("https://evil.example/a/b") is .None && github_repo("https://github.com/a/..") is .None
+    let f = unpack(archive([("toml-HEAD/extension.toml", "id='toml'"), ("toml-HEAD/src/x", "y")]))?
+    strip_top(mut f)
+    assert packed_id(f)? == "toml" && f[1].path == "src/x"
+    assert query_escape("a b&c/d") == "a%20b%26c%2Fd"
+}

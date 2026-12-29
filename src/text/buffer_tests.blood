@@ -1,0 +1,101 @@
+namespace potatui
+
+test "buffer: typing and backspace" {
+    let b = Buffer.new("a.txt", "")
+    b.type_text("h", 0, true)
+    b.type_text("i", 10, true)
+    b.type_text("!", 20, true)
+    b.backspace(30)
+    assert b.text() == "hi" && b.cursor == 2 && b.is_dirty()
+}
+
+test "buffer: rapid typing is one undo step, a pause starts another" {
+    let b = Buffer.new("a.txt", "")
+    b.type_text("a", 0, true)
+    b.type_text("b", 100, true)
+    b.type_text("c", 5000, true)
+    assert b.undo() && b.text() == "ab"
+    assert b.undo() && b.text() == ""
+    assert !b.undo()
+    assert b.redo() && b.redo() && b.text() == "abc"
+}
+
+test "buffer: the undo tree keeps the branch you left" {
+    let b = Buffer.new("a.txt", "")
+    b.type_text("one", 0, false)
+    let _ = b.undo()
+    b.type_text("two", 0, false)
+    assert b.undo() && b.switch_branch() && b.redo()
+    assert b.text() == "one"
+    assert b.undo() && b.switch_branch() && b.redo()
+    assert b.text() == "two"
+}
+
+test "buffer: undoing to the saved state is clean" {
+    let b = Buffer.new("a.txt", "x")
+    b.move_to(1, false)
+    b.type_text("y", 0, true)
+    b.mark_saved()
+    b.type_text("z", 5, true)
+    assert b.is_dirty()
+    assert b.undo() && !b.is_dirty() && b.text() == "xy"
+}
+
+test "buffer: columns map through tabs, wide and combined characters" {
+    assert col_of_byte("\tab", 2) == 5 && byte_of_col("\tab", 5) == 2
+    assert col_of_byte("日本x", 6) == 4 && byte_of_col("日本x", 4) == 6
+    let s = "e\u{301}x"
+    assert col_of_byte(s, 3) == 1 && byte_of_col(s, 1) == 3
+}
+
+test "buffer: arrows step over a whole grapheme" {
+    let b = Buffer.new("a.txt", "a👨‍👩‍👧b")
+    b.go(.Right, false, 0)
+    b.go(.Right, false, 0)
+    assert b.cursor == b.rope.len() - 1
+    b.backspace(0)
+    assert b.text() == "ab"
+}
+
+test "buffer: up and down keep the column" {
+    let b = Buffer.new("a.txt", "longline\nab\nlongline")
+    b.move_to(6, false)
+    b.go(.Down, false, 0)
+    assert b.line() == 1 && b.col() == 2
+    b.go(.Down, false, 0)
+    assert b.line() == 2 && b.col() == 6
+}
+
+test "buffer: CRLF files keep CRLF" {
+    let b = Buffer.new("a.txt", "one\r\ntwo\r\n")
+    b.move_to(3, false)
+    b.newline(0)
+    assert b.text() == "one\r\n\r\ntwo\r\n" && b.rope.line_text(0) == "one"
+}
+
+test "buffer: word selection and replacing a selection" {
+    let b = Buffer.new("a.txt", "let foo_bar = 1")
+    let (x, y) = b.word_at(6)
+    b.select(x, y)
+    assert b.selected_text() == "foo_bar"
+    b.type_text("z", 0, true)
+    assert b.text() == "let z = 1"
+    assert b.undo() && b.text() == "let foo_bar = 1"
+}
+
+test "buffer: toggle comments on several lines, undone at once" {
+    let b = Buffer.new("a.rs", "a\n  b\n")
+    b.select(0, 5)
+    b.toggle_prefix("// ", 0)
+    assert b.text() == "// a\n  // b\n"
+    b.toggle_prefix("// ", 0)
+    assert b.text() == "a\n  b\n"
+    assert b.undo() && b.undo() && b.text() == "a\n  b\n"
+}
+
+test "buffer: Enter keeps the indent and adds one after a bracket" {
+    let b = Buffer.new("a.rs", "    if x {")
+    b.move_to(10, false)
+    b.newline(0)
+    assert b.text() == "    if x {\n        "
+}

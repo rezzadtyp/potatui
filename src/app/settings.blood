@@ -1,0 +1,413 @@
+/// `settings.toml`: reading it, applying it, and writing choices back.
+namespace potatui
+
+/// What one kind of file does differently, from `[language.<ending>]`.
+pub struct LanguageSettings {
+    pub name: str
+    pub tab_size: Option<u64> = .None
+    pub insert_spaces: Option<bool> = .None
+    pub server: Option<Vec<str>> = .None
+}
+
+/// Everything in `settings.toml`. The defaults here are the ones the file starts with.
+pub struct Settings {
+    pub theme: str = "Potatui Dark"
+    pub icons: str = "Symbols"
+    /// Whether the terminal's background shows; none leaves it to the theme.
+    pub transparent: Option<bool> = .None
+    pub tab_size: u64 = 4
+    pub insert_spaces: bool = true
+    pub line_numbers: bool = true
+    pub scroll_lines: u64 = 3
+    pub close_brackets: bool = true
+    pub trim_on_save: bool = false
+    pub newline_on_save: bool = false
+    pub side_show: bool = true
+    pub side_width: u64 = 26
+    pub shell: str = ""
+    pub drawer_height: u64 = 10
+    pub drawer_right: bool = false
+    pub build: str = ""
+    pub exclude: Vec<str> = ["node_modules", "target", ".git", "build", ".cache"]
+    pub max_results: u64 = 500
+    pub servers: bool = true
+    pub languages: Vec<LanguageSettings> = []
+    pub colors: Vec<(str, str)> = []
+    /// A key and its command, or "" to take the key's command away.
+    pub keys: Vec<(str, str)> = []
+    /// What the file says that means nothing, for the user to correct.
+    pub bad: Vec<str> = []
+}
+
+@derive(Show)
+pub struct BadSettings { pub why: str }
+
+priv fn want_number(v: toml.Value, name: str, lo: u64, hi: u64, old: u64, mut bad: Vec<str>) -> u64 {
+    if v is .Int(n) { if n >= lo.to_i64() && n <= hi.to_i64() { return n.to_u64() } }
+    bad.push("$name must be a number from $lo to $hi")
+    old
+}
+
+priv fn want_bool(v: toml.Value, name: str, old: bool, mut bad: Vec<str>) -> bool {
+    if v is .Bool(b) { return b }
+    bad.push("$name must be true or false")
+    old
+}
+
+priv fn want_text(v: toml.Value, name: str, old: str, mut bad: Vec<str>) -> str {
+    if v is .Str(s) { return s.clone() }
+    bad.push("$name must be text in quotes")
+    old.clone()
+}
+
+priv fn want_list(v: toml.Value, name: str, old: Vec<str>, mut bad: Vec<str>) -> Vec<str> {
+    if v is .Array(items) {
+        let out: Vec<str> = []
+        for i in items { if i is .Str(s) { out.push(s.clone()) } }
+        if out.len() == items.len() { return out }
+    }
+    bad.push("$name must be a list of texts, like [\"a\", \"b\"]")
+    old.clone()
+}
+
+priv fn known_command(id: str) -> bool {
+    id.starts_with(TAB_COMMAND) || commands().find_index({ c => c.id == id }) is .Some(_)
+}
+
+/// Reads a settings file. A wrong value keeps its default and is listed in `bad`.
+pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
+    let doc = try { toml.parse(text)? } catch { e => fail BadSettings { why: "settings.toml line ${e.line}: ${e.msg}" } }
+    let s = Settings {}
+    let bad: Vec<str> = []
+    let .Table(top) = doc else { return s }
+    for e in top {
+        let section: view str = e.key
+        if section == "theme" { s.theme = want_text(e.value, "theme", s.theme, mut bad); continue }
+        if section == "icons" { s.icons = want_text(e.value, "icons", s.icons, mut bad); continue }
+        if section == "transparent" {
+            if e.value is .Bool(b) { s.transparent = .Some(b) } else { bad.push("transparent must be true or false") }
+            continue
+        }
+        let .Table(list) = e.value else { bad.push("There is no setting $section"); continue }
+        for f in list {
+            let name = "$section.${f.key}"
+            let v: view toml.Value = f.value
+            match section {
+                "colors" => {
+                    if v is .Table(inks) { for i in inks { s.colors.push(("$name.${i.key}", want_text(i.value, "$name.${i.key}", "", mut bad))) } }
+                    else { s.colors.push((f.key.clone(), want_text(v, name, "", mut bad))) }
+                    continue
+                }
+                "keys" => {
+                    let key = chord_from(f.key)
+                    if v is .Bool(on) { if !on { s.keys.push((key, "")); continue } }
+                    let id = want_text(v, name, "", mut bad)
+                    if id.len() > 0 { if known_command(id) { s.keys.push((key, id)) } else { bad.push("$name: there is no command $id") } }
+                    continue
+                }
+                "language" => {
+                    let l = LanguageSettings { name: f.key.clone() }
+                    let .Table(own) = v else { bad.push("$name must be a section, [$name]"); continue }
+                    for o in own {
+                        let full = "$name.${o.key}"
+                        match o.key {
+                            "tab_size" => l.tab_size = .Some(want_number(o.value, full, 1, 16, s.tab_size, mut bad))
+                            "insert_spaces" => l.insert_spaces = .Some(want_bool(o.value, full, s.insert_spaces, mut bad))
+                            "server" => l.server = .Some(want_list(o.value, full, [], mut bad))
+                            _ => bad.push("There is no setting $full")
+                        }
+                    }
+                    s.languages.push(l)
+                    continue
+                }
+                _ => ()
+            }
+            match name {
+                "editor.tab_size" => s.tab_size = want_number(v, name, 1, 16, s.tab_size, mut bad)
+                "editor.insert_spaces" => s.insert_spaces = want_bool(v, name, s.insert_spaces, mut bad)
+                "editor.line_numbers" => s.line_numbers = want_bool(v, name, s.line_numbers, mut bad)
+                "editor.scroll_lines" => s.scroll_lines = want_number(v, name, 1, 50, s.scroll_lines, mut bad)
+                "editor.close_brackets" => s.close_brackets = want_bool(v, name, s.close_brackets, mut bad)
+                "editor.trim_spaces_on_save" => s.trim_on_save = want_bool(v, name, s.trim_on_save, mut bad)
+                "editor.final_newline_on_save" => s.newline_on_save = want_bool(v, name, s.newline_on_save, mut bad)
+                "sidebar.show" => s.side_show = want_bool(v, name, s.side_show, mut bad)
+                "sidebar.width" => s.side_width = want_number(v, name, 12, 200, s.side_width, mut bad)
+                "terminal.shell" => s.shell = want_text(v, name, s.shell, mut bad)
+                "terminal.height" => s.drawer_height = want_number(v, name, 3, 100, s.drawer_height, mut bad)
+                "terminal.position" => match want_text(v, name, "bottom", mut bad) {
+                    "right" => s.drawer_right = true
+                    "bottom" => s.drawer_right = false
+                    _ => bad.push("$name must be \"bottom\" or \"right\"")
+                }
+                "build.command" => s.build = want_text(v, name, s.build, mut bad)
+                "search.exclude" => s.exclude = want_list(v, name, s.exclude, mut bad)
+                "search.max_results" => s.max_results = want_number(v, name, 1, 10000, s.max_results, mut bad)
+                "language_servers.enabled" => s.servers = want_bool(v, name, s.servers, mut bad)
+                _ => bad.push("There is no setting $name")
+            }
+        }
+    }
+    s.bad = bad
+    s
+}
+
+/// The file a user starts from: every setting at its default, explained.
+pub fn settings_template() -> str {
+    let out = """
+        # Potatui settings. Save this file in Potatui and the changes apply at once.
+        # Delete a line to go back to its default.
+
+        # alt-t and alt-i choose these from a list and write them here.
+        theme = "Potatui Dark"
+        icons = "Symbols"               # Symbols, Nerd Font, Emoji, Letters or None
+
+        # Lets the terminal's own background show, see-through if the terminal is.
+        # Without this line the theme decides.
+        # transparent = true
+
+        [editor]
+        tab_size = 4
+        insert_spaces = true            # false types a real tab
+        line_numbers = true
+        scroll_lines = 3                # lines for one step of the mouse wheel
+        close_brackets = true           # typing ( also types )
+        trim_spaces_on_save = false
+        final_newline_on_save = false
+
+        [sidebar]
+        show = true
+        width = 26
+
+        [terminal]
+        shell = ""                      # empty uses your own shell, $$SHELL
+        height = 10
+        position = "bottom"             # "right" puts it beside the code
+
+        [build]
+        command = ""                    # what f5 runs; empty picks by project
+
+        [search]
+        exclude = ["node_modules", "target", ".git", "build", ".cache"]
+        max_results = 500
+
+        [language_servers]
+        enabled = true
+
+        # One kind of file, by its ending or its whole name.
+        # [language.go]
+        # insert_spaces = false
+        # [language.py]
+        # tab_size = 4
+        # server = ["pyright-langserver", "--stdio"]
+
+        # Colours laid over the theme.
+        # [colors]
+        # background = "#101010"
+        # accent = "#ff8800"
+        # [colors.syntax]
+        # comment = "#808080"
+        # keyword = "#ff79c6"
+
+        # Shortcuts. Give a key a command, or false to free it. These are the defaults:
+        [keys]
+
+        """
+    let loose: Vec<str> = []
+    for c in commands() {
+        if c.key.len() == 0 { loose.push("# ${c.id}  (${c.title})"); continue }
+        out.push("# ${toml.format_toml_string(c.key)} = \"${c.id}\"  # ${c.title}\n")
+    }
+    out.push("\n# Commands that have no key yet:\n")
+    out.push(std.text.join(loose, "\n"))
+    out.push("\n")
+    out
+}
+
+/// The names of `[colors]`, for the parts of a theme.
+priv fn Theme.part(mut t: Theme, name: str, rgb: u32) -> bool {
+    match name {
+        "background" => t.bg = rgb
+        "foreground" => t.fg = rgb
+        "muted" => t.muted = rgb
+        "panel" => t.panel = rgb
+        "bar" => t.bar = rgb
+        "active_tab" => t.active_tab = rgb
+        "border" => t.border = rgb
+        "accent" => t.accent = rgb
+        "hover" => t.hover = rgb
+        "selection" => t.selection = rgb
+        "line" => t.line = rgb
+        "line_number" => t.line_number = rgb
+        "active_line_number" => t.active_number = rgb
+        "error" => t.error = rgb
+        "warning" => t.warning = rgb
+        "ok" => t.ok = rgb
+        "popup" => t.popup = rgb
+        _ => {
+            if !name.starts_with("colors.syntax.") { return false }
+            t.syntax.insert(name[14..].clone(), Ink { rgb })
+        }
+    }
+    true
+}
+
+/// Lays the user's colours over a theme and returns the ones it cannot use.
+pub fn Theme.recolor(mut t: Theme, colors: Vec<(str, str)>) -> Vec<str> {
+    let bad: Vec<str> = []
+    for (name, value) in colors {
+        let .Some(rgb) = parse_color(value, t.bg) else { bad.push("colors: $name must look like \"#ff8800\""); continue }
+        if !t.part(name, rgb) { bad.push("colors: there is no colour $name") }
+    }
+    bad
+}
+
+pub fn Settings.language(s: Settings, path: str) -> Option<LanguageSettings> {
+    let name = file_name(path)
+    let ending = language_of(path)
+    for l in s.languages { if l.name == name || l.name == ending { return .Some(l.clone()) } }
+    .None
+}
+
+priv fn Settings.servers_text(s: Settings) -> str {
+    let out = "${s.servers}"
+    for l in s.languages { if l.server is .Some(v) { out.push("|${l.name} ${std.text.join(v, " ")}") } }
+    out
+}
+
+/// The built-in language server for a file, after the user's settings.
+pub fn App.server_of(a: App, path: str) -> Vec<str> {
+    if !a.settings.servers { return [] }
+    if a.settings.language(path) is .Some(l) { if l.server is .Some(v) { return v.clone() } }
+    server_for(path)
+}
+
+/// Whether the settings leave the choice of server for this file to extensions.
+pub fn App.asks_extensions(a: App, path: str) -> bool {
+    if !a.settings.servers { return false }
+    if a.settings.language(path) is .Some(l) { return l.server is .None }
+    true
+}
+
+/// Gives the open files the settings that concern them.
+pub fn App.fit_tabs(mut a: App) {
+    for i in 0..a.tabs.len() {
+        let own = a.settings.language(a.tabs[i].path) ?? LanguageSettings { name: "" }
+        a.tabs[i].tab = own.tab_size ?? a.settings.tab_size
+        a.tabs[i].spaces = own.insert_spaces ?? a.settings.insert_spaces
+        a.tabs[i].numbers = a.settings.line_numbers
+    }
+}
+
+/// Reads the settings file and puts it to work. A file with a mistake in it changes nothing.
+pub fn App.load_settings(mut a: App) needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(a.settings_path) ?? ""
+    try { let s = parse_settings(text)?; a.apply(s) } catch { BadSettings { why } => a.say(why) }
+}
+
+pub fn App.apply(mut a: App, new: Settings) {
+    let old = a.settings.clone()
+    a.settings = new.clone()
+    let bad = new.bad.clone()
+    let k = Keymap.default()
+    if a.zed_keys.len() > 0 { try { k.merge(a.zed_keys)? } catch { _ => bad.push("keymap.json is not valid") } }
+    for (key, id) in new.keys { k.set(key, id) }
+    a.keymap = k
+    let known = false
+    for n in ICON_SETS { if n == new.icons { known = true } }
+    if !known { bad.push("There are no icons named ${new.icons}"); a.settings.icons = "Symbols" }
+    a.restore_look()
+    if a.theme.name != new.theme { bad.push("There is no theme named ${new.theme}") }
+    // On a spare theme: the one in use has these colours already.
+    let spare = Theme.default()
+    for b in spare.recolor(new.colors) { bad.push(b.clone()) }
+    // Only what changed, so a sidebar that was dragged stays as it is.
+    if new.side_show != old.side_show { a.side_open = new.side_show; if !a.side_open && a.focus == .Side { a.focus = .Editor } }
+    if new.side_width != old.side_width { a.side_w = new.side_width }
+    if new.drawer_right != old.drawer_right { a.drawer_right = new.drawer_right }
+    if new.drawer_height != old.drawer_height { a.drawer_h = new.drawer_height }
+    if std.text.join(new.exclude, "|") != std.text.join(old.exclude, "|") { a.files = .None }
+    if new.servers_text() != old.servers_text() {
+        a.jobs.push(.LspStop)
+        a.lsp_status = "Off"
+        a.problems = []
+        if a.current() is .Some(t) { if a.tabs[t].path.len() > 0 { a.jobs.push(.LspOpen(a.tabs[t].path.clone())) } }
+    }
+    a.fit_tabs()
+    if bad.len() > 0 { a.say("Settings: ${bad[0]}${if bad.len() > 1 { " (and ${bad.len() - 1} more)" } else { "" }}") }
+}
+
+/// Opens the settings file, made first if there is none.
+pub fn App.open_settings(mut a: App) needs { std.sys.Fs } {
+    let path = a.settings_path.clone()
+    if path.len() == 0 { return }
+    if !(std.sys.Fs.exists(path) ?? false) {
+        try { std.sys.write_text(path, a.settings_now())? } catch { std.sys.IoError { .. } => { a.say("Cannot write $path"); return } }
+    }
+    let _ = a.open(path)
+}
+
+/// The template with the theme and icons in use.
+priv fn App.settings_now(a: App) -> str {
+    try {
+        let t = toml.set_string_with(settings_template(), "theme", a.settings.theme, .V1_1)?
+        toml.set_string_with(t, "icons", a.settings.icons, .V1_1)?
+    } catch { _ => settings_template() }
+}
+
+/// Writes one top-level setting into the file and leaves the rest of it as the user wrote it.
+pub fn App.keep(mut a: App, key: str, value: str, now: u64) needs { std.sys.Fs } { a.keep_raw(key, toml.format_toml_string(value), now) }
+
+/// The same for a value already in TOML's own form, such as `true`.
+priv fn App.keep_raw(mut a: App, key: str, value: str, now: u64) needs { std.sys.Fs } {
+    let path = a.settings_path.clone()
+    if path.len() == 0 { return }
+    let open = a.tabs.find_index { b => b.path == path }
+    let unsaved = if open is .Some(i) { a.tabs[i].is_dirty() } else { false }
+    let text = if open is .Some(i) { a.tabs[i].text() } else { std.sys.Fs.read_text(path) ?? a.settings_now() }
+    let new = try { toml.set_value_with(text, key, value, .V1_1)? } catch { _ => { a.say("settings.toml has a mistake in it, so this choice lasts until you quit"); return } }
+    if open is .Some(i) {
+        let at = a.tabs[i].cursor
+        let top = a.tabs[i].top
+        let end = a.tabs[i].rope.len()
+        a.tabs[i].replace(0, end, new, now, false)
+        a.tabs[i].move_to(at, false)
+        a.tabs[i].top = top
+    }
+    // A file with other unsaved changes is the user's to save.
+    if unsaved { return }
+    try {
+        std.sys.write_text(path, new)?
+        if open is .Some(i) { a.tabs[i].mark_saved() }
+    } catch { std.sys.IoError { .. } => a.say("Cannot write $path") }
+}
+
+pub fn App.is_clear(a: App) -> bool { a.settings.transparent ?? a.theme.clear }
+
+/// Turns the see-through background on or off, whatever the theme asks for.
+pub fn App.toggle_clear(mut a: App, now: u64) needs { std.sys.Fs } {
+    let on = !a.is_clear()
+    a.settings.transparent = .Some(on)
+    a.restore_look()
+    a.say(if on { "Transparent background on. How see-through it is comes from your terminal's settings." } else { "Transparent background off" })
+    a.keep_raw("transparent", "$on", now)
+}
+
+/// Shows the theme or icons under the picker's cursor, and the chosen ones again when it closes.
+pub fn App.preview(mut a: App) {
+    if a.palette.clone() is .Some(p) {
+        if p.kind == .Themes || p.kind == .Icons {
+            a.previewing = true
+            if p.picked >= p.items.len() { return }
+            let name = p.items[p.picked].value.clone()
+            if p.kind == .Icons { a.icons = name } else if name != a.theme.name { a.use_theme(name) }
+            return
+        }
+    }
+    if a.previewing { a.previewing = false; a.restore_look() }
+}
+
+pub fn App.restore_look(mut a: App) {
+    a.theme = Theme.default()
+    a.use_theme(a.settings.theme.clone())
+    a.icons = a.settings.icons.clone()
+}

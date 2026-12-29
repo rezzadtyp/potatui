@@ -1,0 +1,204 @@
+/// Keys, by the area that has the focus.
+namespace potatui
+
+/// Rows a page key moves in a list.
+priv const PAGE_ROWS: u64 = 10
+
+fn App.key(mut a: App, code: u32, mods: u8, key: u32, now: u64) needs { std.sys.Fs, Clipboard } {
+    let chord = chord_of(code, mods, key)
+    a.hover = .None
+    if a.menu is .Some(_) { a.menu_key(chord, now); return }
+    if a.palette is .Some(p) {
+        if p.kind != .Completions || chord == "up" || chord == "down" || chord == "enter" || chord == "tab" || chord == "escape" {
+            a.palette_key(chord, code, mods, now)
+            return
+        }
+        a.palette = .None
+    }
+    // The shell gets every key but the ones that lead out of it.
+    if a.in_shell() {
+        if a.scroll_shell_key(chord) { return }
+        let many = a.shells.len() > 1
+        let out = match a.keymap.find(chord) ?? "" {
+            "command_palette::Toggle" | "terminal_panel::ToggleFocus" | "workspace::ToggleBottomDock" | "zed::OpenKeymap"
+            | "pane::DeploySearch" | "workspace::ActivatePaneLeft" | "workspace::ActivatePaneRight"
+            | "workspace::ActivatePaneUp" | "workspace::ActivatePaneDown" | "terminal_panel::ToggleSide"
+            | "workspace::NewTerminal" | "terminal::Next" | "terminal::Previous" | "terminal::Close" => true
+            // One shell alone keeps these keys for its programs.
+            "pane::ActivateNextItem" | "pane::ActivatePreviousItem" => many
+            _ => chord.starts_with("ctrl-shift-")
+        }
+        if !out {
+            a.jobs.push(.TerminalKey { code, mods, key })
+            return
+        }
+    }
+    // In the explorer this key renames the file, not a symbol in the editor.
+    if a.in_files() && chord == "f2" { a.ask_change(.RenameFile); return }
+    if a.keymap.find(chord) is .Some(id) { a.run(id, now); return }
+    let typed = printable(code, mods)
+    if a.focus == .Side { a.side_key(chord, typed); return }
+    a.editor_key(chord, typed, now)
+}
+
+/// Scrolls back through the shell's output. A full-screen program gets these keys itself.
+priv fn App.scroll_shell_key(mut a: App, chord: str) -> bool {
+    let i = a.shell_at
+    if i >= a.shells.len() || a.shells[i].screen.modes().screen is .Alternate { return false }
+    match chord {
+        "shift-pageup" => a.shells[i].screen.scroll(.PageUp)
+        "shift-pagedown" => a.shells[i].screen.scroll(.PageDown)
+        "shift-home" => a.shells[i].screen.scroll(.Top)
+        "shift-end" => a.shells[i].screen.scroll(.Bottom)
+        _ => return false
+    }
+    true
+}
+
+/// The text a key types, or "" for a command key.
+priv fn printable(code: u32, mods: u8) -> str {
+    let held = mods & (terminal.MOD_CTRL | terminal.MOD_ALT)
+    if held != 0 || code < 32 || code == 127 || (code >= 0xE000 && code < 0xF900) { "" } else { std.text.from_scalar(code) }
+}
+
+priv fn App.menu_key(mut a: App, chord: str, now: u64) needs { std.sys.Fs, Clipboard } {
+    let .Some(m) = a.menu else { return }
+    match chord {
+        "up" => a.step_menu(false)
+        "down" => a.step_menu(true)
+        "enter" => a.choose_menu(m.picked, now)
+        "escape" => a.menu = .None
+        _ => ()
+    }
+}
+
+priv fn App.palette_key(mut a: App, chord: str, code: u32, mods: u8, now: u64) needs { std.sys.Fs, Clipboard } {
+    let bound = a.keymap.find(chord) ?? ""
+    if bound == "editor::Paste" { a.run(bound, now); return }
+    if a.palette is .Some(f) { if f.kind == .Find {
+        match bound {
+            "search::SelectNextMatch" | "search::SelectPreviousMatch" | "pane::DeploySearch" => { a.run(bound, now); return }
+            _ => ()
+        }
+        match chord {
+            "enter" | "down" => { a.run("search::SelectNextMatch", now); return }
+            "shift-enter" | "up" => { a.run("search::SelectPreviousMatch", now); return }
+            _ => ()
+        }
+    } }
+    let typed = printable(code, mods)
+    let refill = false
+    if chord == "escape" { a.palette = .None; return }
+    if chord == "enter" || chord == "tab" { a.accept(now); return }
+    let .Some(p) = a.palette.clone() else { return }
+    if p.kind == .Keys && bound == "zed::OpenKeymap" { a.palette = .None; return }
+    let n = p.items.len()
+    if chord == "pageup" { p.picked = less(p.picked, PAGE_ROWS) }
+    else if chord == "pagedown" { p.picked = std.num.min(p.picked + PAGE_ROWS, less(n, 1)) }
+    else if chord == "up" && n > 0 { p.picked = (p.picked + n - 1) % n }
+    else if chord == "down" && n > 0 { p.picked = (p.picked + 1) % n }
+    else if chord == "backspace" {
+        if a.fresh { p.query = "" } else if p.query.len() > 0 { p.query = p.query[..std.text.prev_grapheme(p.query, p.query.len())].clone() }
+        refill = true
+    } else if typed.len() > 0 { if a.fresh { p.query = "" }; p.query.push(typed); refill = true }
+    if refill { a.fresh = false }
+    a.palette = .Some(move p)
+    if refill { a.fill_palette() }
+}
+
+pub fn App.pick_item(mut a: App, i: u64) {
+    let .Some(p) = a.palette.clone() else { return }
+    p.picked = i
+    a.palette = .Some(move p)
+}
+
+priv fn App.side_key(mut a: App, chord: str, typed: str) needs { std.sys.Fs } {
+    if chord == "escape" { a.focus = .Editor; return }
+    if a.side != .Files {
+        if chord == "enter" { a.field_changed(true) }
+        else if chord == "backspace" { a.edit_field(.None) }
+        else if typed.len() > 0 { a.edit_field(.Some(typed.clone())) }
+        return
+    }
+    let n = a.tree.len()
+    if n == 0 { return }
+    match chord {
+        "up" => a.tree_at = less(a.tree_at, 1)
+        "down" => a.tree_at = std.num.min(a.tree_at + 1, n - 1)
+        "m" => { a.ask_change(.MoveFile); return }
+        "delete" => { a.ask_change(.DeleteFile); return }
+        "enter" | "right" | "left" => { let i = a.tree_at; a.pick_row(i) }
+        _ => ()
+    }
+    let h = less(a.layout().side.h, 3)
+    if a.tree_at < a.side_top { a.side_top = a.tree_at }
+    if a.tree_at >= a.side_top + h { a.side_top = less(a.tree_at + 1, h) }
+}
+
+priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) needs { std.sys.Fs } {
+    let .Some(t) = a.current() else { return }
+    let page = std.num.max(a.layout().panes[a.pane].h, 2) - 1
+    if typed.len() > 0 {
+        a.type_char(t, typed, now)
+        a.reveal_cursor()
+        return
+    }
+    let extend = chord.contains("shift-")
+    let plain = chord.replace("shift-", "")
+    let m: Option<Motion> = match plain {
+        "left" => .Some(.Left), "right" => .Some(.Right), "up" => .Some(.Up), "down" => .Some(.Down)
+        "ctrl-left" => .Some(.WordLeft), "ctrl-right" => .Some(.WordRight)
+        "home" => .Some(.Home), "end" => .Some(.End), "pageup" => .Some(.PageUp), "pagedown" => .Some(.PageDown)
+        "ctrl-home" => .Some(.Top), "ctrl-end" => .Some(.Bottom)
+        _ => .None
+    }
+    if m is .Some(go) { a.tabs[t].go(go, extend, page); a.reveal_cursor(); return }
+    match chord {
+        "enter" => { let more = a.goes_deeper(t); a.tabs[t].newline(now, more) }
+        "backspace" | "shift-backspace" => a.tabs[t].backspace(now)
+        "delete" => a.tabs[t].delete_forward(now)
+        "tab" => a.tab_key(t, now)
+        "escape" => { let at = a.tabs[t].cursor; a.tabs[t].move_to(at, false) }
+        _ => return
+    }
+    a.reveal_cursor()
+}
+
+/// Types a character. An opening bracket brings its closing one; typing that steps over it.
+priv fn App.type_char(mut a: App, t: u64, s: str, now: u64) {
+    let at = a.tabs[t].cursor
+    let next: u8 = if at < a.tabs[t].rope.len() { a.tabs[t].rope.byte_at(at) } else { '\n' }
+    if a.tabs[t].selection() is .None {
+        if s.len() == 1 && s.byte(0) == next && (s == ")" || s == "]" || s == "}" || s == "\"") {
+            a.tabs[t].move_to(at + 1, false)
+            return
+        }
+        let room = next == '\n' || next == ' ' || next == ')' || next == ']' || next == '}' || next == '\r'
+        if a.ext.closer(a.tabs[t].path, s) is .Some(close) {
+            if room && a.settings.close_brackets {
+                a.tabs[t].type_text("$s$close", now, false)
+                a.tabs[t].move_to(at + s.len(), false)
+                return
+            }
+        }
+    }
+    a.tabs[t].type_text(s, now, true)
+}
+
+/// Tab expands a snippet when the word before the cursor is one's prefix, else indents.
+priv fn App.tab_key(mut a: App, t: u64, now: u64) {
+    let (from, to) = a.tabs[t].word_before()
+    let word = a.tabs[t].rope.text(from, to)
+    if word.len() > 0 {
+        if a.ext.snippet_for(a.tabs[t].path, word) is .Some(s) {
+            let line = a.tabs[t].line()
+            let text = a.tabs[t].rope.line_text(line)
+            let indent = text[..text.len() - text.trim_start().len()].clone()
+            let (body, x, y) = expand_snippet(s.body.replace("\n", "\n$indent").replace("\t", a.tabs[t].indent()))
+            a.tabs[t].replace(from, to, body, now, false)
+            a.tabs[t].select(from + x, from + y)
+            return
+        }
+    }
+    a.tabs[t].type_text(a.tabs[t].indent(), now, false)
+}

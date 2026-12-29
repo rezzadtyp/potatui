@@ -1,0 +1,58 @@
+namespace potatui
+
+/// The real TOML extension from the marketplace, version 1.1.0, started on an in-memory disk.
+priv fn toml_host(wasm: [u8], text: [u8], download: bool) -> ExtHost needs { std.sys.Fs } fails { BadModule, BadExtension } {
+    let x = Installed { manifest: parse_manifest(std.text.from_utf8_lossy(text))?, dir: "/x", has_wasm: true }
+    x.download = download
+    ExtHost.start(x, wasm, "/work", "/p", "/usr/bin:/bin")?
+}
+
+test "host: the real TOML extension finds a server that is installed" {
+    provide { std.sys.Host } {
+        let wasm = std.sys.Fs.read("fixtures/toml/extension.wasm")?
+        let text = std.sys.Fs.read("fixtures/toml/extension.toml")?
+        provide { std.sys.MemFs } {
+        let h = toml_host(wasm, text, true)?
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.write_text("/bin/taplo", "x")?
+        assert h.command("taplo", "TOML") == .Command { argv: ["/bin/taplo", "lsp", "stdio"], env: [] }
+        }
+    }
+}
+
+test "host: the real TOML extension downloads its server when there is none" {
+    provide { std.sys.Host } {
+        let wasm = std.sys.Fs.read("fixtures/toml/extension.wasm")?
+        let text = std.sys.Fs.read("fixtures/toml/extension.toml")?
+        provide { std.sys.MemFs } {
+        let h = toml_host(wasm, text, true)?
+        let t = h.command("taplo", "TOML")
+        assert t == .Wait(.Release { repo: "tamasfe/taplo", tag: "", pre: false, assets: true })
+        t = h.finish_release(.Some(ReleaseInfo { version: "9.9", assets: [("taplo-linux-x86_64.gz", "https://example.com/t.gz")] }))
+        let .Wait(.Download { url, to, .. }) = t else { std.r#test.assert_eq("$t", "a download", "turn"); return }
+        assert url == "https://example.com/t.gz" && to.starts_with("/work/")
+        std.sys.write_text(to, "binary")?
+        t = h.finish(.None)
+        if t is .Wait(.Executable { .. }) { t = h.finish(.None) }
+        assert t is .Command { .. }
+        }
+    }
+}
+
+test "host: a capability that is off is refused inside the guest" {
+    provide { std.sys.Host } {
+        let wasm = std.sys.Fs.read("fixtures/toml/extension.wasm")?
+        let text = std.sys.Fs.read("fixtures/toml/extension.toml")?
+        provide { std.sys.MemFs } {
+        let h = toml_host(wasm, text, false)?
+        let .Failed(why) = h.command("taplo", "TOML") else { assert false; return }
+        assert h.refused == "download_file" && why.len() > 0
+        }
+    }
+}
+
+test "host: guest paths cannot leave the work folder" {
+    assert inside_work("/w", "../etc/passwd") is .None && inside_work("/w", "/etc/passwd") is .None
+    assert inside_work("/w", "a/../b") == .Some("/w/b") && inside_work("/w", "/w/x") == .Some("/w/x")
+    assert inside_work("/w", "/work/x") is .None
+}

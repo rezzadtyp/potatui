@@ -1,0 +1,113 @@
+/// Colours, and the themes that come with the editor.
+namespace potatui
+
+/// A foreground colour and attributes for a syntax capture such as `string.escape`.
+@derive(Copy, Eq)
+pub struct Ink { pub rgb: u32, pub bold: bool = false, pub italic: bool = false }
+
+/// Colours are 24-bit; the terminal encoder reduces them where the terminal has fewer.
+pub struct Theme {
+    pub name: str
+    pub dark: bool = true
+    /// Whether the theme asks for the window behind it to show through.
+    pub clear: bool = false
+    pub bg: u32
+    pub fg: u32
+    pub muted: u32
+    pub panel: u32
+    pub bar: u32
+    pub active_tab: u32
+    pub border: u32
+    pub accent: u32
+    pub hover: u32
+    pub selection: u32
+    pub line: u32
+    pub line_number: u32
+    pub active_number: u32
+    pub error: u32
+    pub warning: u32
+    pub ok: u32
+    pub popup: u32
+    pub syntax: Map<str, Ink>
+}
+
+pub fn Theme.default() -> Theme {
+    let s = Map.new<str, Ink>()
+    s.insert("keyword", Ink { rgb: 0xC792EA })
+    s.insert("string", Ink { rgb: 0xA5D6A7 })
+    s.insert("comment", Ink { rgb: 0x6B7489, italic: true })
+    s.insert("number", Ink { rgb: 0xF7A76C })
+    s.insert("boolean", Ink { rgb: 0xF7A76C })
+    s.insert("constant", Ink { rgb: 0xF7A76C })
+    s.insert("type", Ink { rgb: 0x7FD1DE })
+    s.insert("function", Ink { rgb: 0x82AAFF })
+    s.insert("property", Ink { rgb: 0xEF8891 })
+    s.insert("variable", Ink { rgb: 0xD5DAE5 })
+    s.insert("variable.parameter", Ink { rgb: 0xE3C78A })
+    s.insert("operator", Ink { rgb: 0x89B7D6 })
+    s.insert("punctuation", Ink { rgb: 0x9AA3B5 })
+    Theme {
+        name: "Potatui Dark"
+        bg: 0x1B1E26, fg: 0xD5DAE5, muted: 0x7D8598, panel: 0x171A21, bar: 0x14161C
+        active_tab: 0x1B1E26, border: 0x2C313D, accent: 0x7AA2F7, hover: 0x262B37
+        selection: 0x34456B, line: 0x222630, line_number: 0x4E566A, active_number: 0xB4BCCD
+        error: 0xF0717E, warning: 0xE8BE6A, ok: 0x8BD08F, popup: 0x20242E
+        syntax: move s
+    }
+}
+
+/// The themes that come with the editor.
+pub fn built_in_themes() -> Vec<Theme> {
+    [
+        Theme.default()
+        theme_of("Potatui Light", false, 0xFAFAFA, 0x2E3440, 0x2F6FDE, [0xC4314B, 0xB35900, 0x8A6500, 0x2B7A3E, 0x0F7285, 0x2F5FC4, 0x8A3FB0])
+        theme_of("Potatui Midnight", true, 0x000000, 0xE6E6E6, 0x4DA3FF, [0xFF6B6B, 0xFFA657, 0xF2D060, 0x7EE787, 0x76E3EA, 0x79B8FF, 0xD2A8FF])
+        theme_of("Potatui Forest", true, 0x1C2420, 0xD3DDD0, 0x8CC98A, [0xE58578, 0xE0A56B, 0xD9C26E, 0x9CCB86, 0x7FC4B4, 0x84B0CF, 0xC2A0D4])
+        theme_of("Potatui Rose", true, 0x241B24, 0xE8DCE4, 0xF08CB4, [0xF07A8A, 0xF0A878, 0xE6C87A, 0x9FCF9A, 0x8CC8D0, 0x9AB0F0, 0xCFA0E8])
+        theme_of("Potatui Sand", false, 0xF6EFE0, 0x3F352C, 0xB0561E, [0xB23A32, 0xA8521A, 0x806010, 0x55701F, 0x2A7370, 0x35648F, 0x84487F])
+    ]
+}
+
+/// A theme from two base colours, an accent, and red, orange, yellow, green, cyan, blue, purple.
+priv fn theme_of(name: str, dark: bool, bg: u32, fg: u32, accent: u32, c: [u32; 7]) -> Theme {
+    let s = Map.new<str, Ink>()
+    s.insert("keyword", Ink { rgb: c[6] })
+    s.insert("string", Ink { rgb: c[3] })
+    s.insert("comment", Ink { rgb: mix(fg, bg, 65), italic: true })
+    for k in ["number", "boolean", "constant"] { s.insert(k.clone(), Ink { rgb: c[1] }) }
+    s.insert("type", Ink { rgb: c[4] })
+    s.insert("function", Ink { rgb: c[5] })
+    s.insert("property", Ink { rgb: c[0] })
+    s.insert("variable", Ink { rgb: fg })
+    s.insert("variable.parameter", Ink { rgb: c[2] })
+    s.insert("operator", Ink { rgb: c[4] })
+    s.insert("punctuation", Ink { rgb: mix(fg, bg, 75) })
+    Theme {
+        name: name.clone(), dark, bg, fg, muted: mix(fg, bg, 70)
+        panel: mix(bg, 0, if dark { 88 } else { 96 }), bar: mix(bg, 0, if dark { 78 } else { 92 }), active_tab: bg
+        border: mix(fg, bg, 18), accent, hover: mix(fg, bg, 10), selection: mix(accent, bg, 30), line: mix(fg, bg, 5)
+        line_number: mix(fg, bg, 40), active_number: mix(fg, bg, 82)
+        error: c[0], warning: c[2], ok: c[3], popup: mix(fg, bg, 6), syntax: move s
+    }
+}
+
+/// Marks a background that is left to the terminal, which can show what is behind its window.
+/// The colour under the mark is still there for mixing and for text drawn in it.
+pub const CLEAR: u32 = 0x1000000
+
+/// Leaves the large surfaces to the terminal. Popups, the selection and the like stay solid.
+pub fn Theme.see_through(mut t: Theme) {
+    if t.active_tab == t.bg { t.active_tab = t.line }
+    t.bg |= CLEAR
+    t.panel |= CLEAR
+    t.bar |= CLEAR
+}
+
+/// The ink for a capture: its own, else that of the nearest parent (`a.b.c`, `a.b`, `a`).
+pub fn Theme.ink(t: Theme, capture: str) -> Ink {
+    let n = capture.len()
+    loop {
+        if t.syntax.lookup(capture[..n]) is .Some(v) { return v }
+        n = capture[..n].rfind(".") ?? return Ink { rgb: t.fg }
+    }
+}

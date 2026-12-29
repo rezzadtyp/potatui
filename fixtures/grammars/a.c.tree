@@ -1,0 +1,579 @@
+translation_unit 0 2578
+ preproc_include 0 32
+  '#include' 0 8
+  path: string_literal 9 31
+   '"' 9 10
+   string_content 10 30
+   '"' 30 31
+ type_definition 33 224
+  'typedef' 33 40
+  type: enum_specifier 41 213
+   'enum' 41 45
+   body: enumerator_list 46 213
+    '{' 46 47
+    enumerator 52 70
+     name: identifier 52 70
+    ',' 70 71
+    enumerator 76 106
+     name: identifier 76 106
+    ',' 106 107
+    enumerator 112 138
+     name: identifier 112 138
+    ',' 138 139
+    enumerator 144 176
+     name: identifier 144 176
+    ',' 176 177
+    enumerator 182 210
+     name: identifier 182 210
+    ',' 210 211
+    '}' 212 213
+  declarator: type_identifier 214 223
+  ';' 223 224
+ function_definition 226 291
+  type: primitive_type 226 230
+  declarator: pointer_declarator 231 274
+   '*' 231 232
+   declarator: function_declarator 232 274
+    declarator: identifier 232 272
+    parameters: parameter_list 272 274
+     '(' 272 273
+     ')' 273 274
+  body: compound_statement 275 291
+   '{' 275 276
+   return_statement 277 289
+    'return' 277 283
+    null 284 288
+     'NULL' 284 288
+    ';' 288 289
+   '}' 290 291
+ function_definition 293 357
+  type: primitive_type 293 297
+  declarator: function_declarator 298 354
+   declarator: identifier 298 339
+   parameters: parameter_list 339 354
+    '(' 339 340
+    parameter_declaration 340 353
+     type: primitive_type 340 344
+     declarator: pointer_declarator 345 353
+      '*' 345 346
+      declarator: identifier 346 353
+    ')' 353 354
+  body: compound_statement 355 357
+   '{' 355 356
+   '}' 356 357
+ function_definition 359 454
+  type: sized_type_specifier 359 367
+   'unsigned' 359 367
+  declarator: function_declarator 368 440
+   declarator: identifier 368 411
+   parameters: parameter_list 411 440
+    '(' 411 412
+    parameter_declaration 412 425
+     type: primitive_type 412 416
+     declarator: pointer_declarator 417 425
+      '*' 417 418
+      declarator: identifier 418 425
+    ',' 425 426
+    parameter_declaration 427 439
+     type: primitive_type 427 431
+     declarator: pointer_declarator 432 439
+      '*' 432 433
+      declarator: identifier 433 439
+    ')' 439 440
+  body: compound_statement 441 454
+   '{' 441 442
+   return_statement 443 452
+    'return' 443 449
+    number_literal 450 451
+    ';' 451 452
+   '}' 453 454
+ function_definition 456 561
+  type: primitive_type 456 460
+  declarator: function_declarator 461 558
+   declarator: identifier 461 506
+   parameters: parameter_list 506 558
+    '(' 506 507
+    parameter_declaration 507 520
+     type: primitive_type 507 511
+     declarator: pointer_declarator 512 520
+      '*' 512 513
+      declarator: identifier 513 520
+    ',' 520 521
+    parameter_declaration 522 540
+     type_qualifier 522 527
+      'const' 522 527
+     type: primitive_type 528 532
+     declarator: pointer_declarator 533 540
+      '*' 533 534
+      declarator: identifier 534 540
+    ',' 540 541
+    parameter_declaration 542 557
+     type: sized_type_specifier 542 550
+      'unsigned' 542 550
+     declarator: identifier 551 557
+    ')' 557 558
+  body: compound_statement 559 561
+   '{' 559 560
+   '}' 560 561
+ function_definition 563 1572
+  type: primitive_type 563 567
+  declarator: function_declarator 568 867
+   declarator: identifier 568 627
+   parameters: parameter_list 627 867
+    '(' 627 628
+    parameter_declaration 628 642
+     type: type_identifier 628 635
+     declarator: pointer_declarator 636 642
+      '*' 636 637
+      declarator: identifier 637 642
+    ',' 642 643
+    parameter_declaration 644 669
+     type_qualifier 644 649
+      'const' 644 649
+     type: primitive_type 650 654
+     declarator: pointer_declarator 655 669
+      '*' 655 656
+      declarator: identifier 656 669
+    ',' 669 670
+    parameter_declaration 736 753
+     type: primitive_type 736 743
+     declarator: identifier 744 753
+    ',' 753 754
+    parameter_declaration 755 779
+     type: type_identifier 755 764
+     declarator: identifier 765 779
+    ',' 779 780
+    parameter_declaration 846 866
+     type: type_identifier 846 855
+     declarator: identifier 856 866
+    ')' 866 867
+  body: compound_statement 868 1572
+   '{' 868 869
+   if_statement 874 968
+    'if' 874 876
+    condition: parenthesized_expression 877 938
+     '(' 877 878
+     binary_expression 878 937
+      left: unary_expression 878 904
+       operator: '!' 878 879
+       argument: subscript_expression 879 904
+        argument: identifier 879 892
+        '[' 892 893
+        index: identifier 893 903
+        ']' 903 904
+      operator: '||' 905 907
+      right: binary_expression 908 937
+       left: field_expression 908 924
+        argument: identifier 908 913
+        operator: '->' 913 915
+        field: field_identifier 915 924
+       operator: '!=' 925 927
+       right: identifier 928 937
+     ')' 937 938
+    consequence: compound_statement 939 968
+     '{' 939 940
+     return_statement 949 962
+      'return' 949 955
+      false 956 961
+      ';' 961 962
+     '}' 967 968
+   expression_statement 974 1003
+    call_expression 974 1002
+     function: field_expression 974 988
+      argument: identifier 974 979
+      operator: '->' 979 981
+      field: field_identifier 981 988
+     arguments: argument_list 988 1002
+      '(' 988 989
+      identifier 989 994
+      ',' 994 995
+      false 996 1001
+      ')' 1001 1002
+    ';' 1002 1003
+   expression_statement 1008 1031
+    call_expression 1008 1030
+     function: field_expression 1008 1023
+      argument: identifier 1008 1013
+      operator: '->' 1013 1015
+      field: field_identifier 1015 1023
+     arguments: argument_list 1023 1030
+      '(' 1023 1024
+      identifier 1024 1029
+      ')' 1029 1030
+    ';' 1030 1031
+   if_statement 1037 1147
+    'if' 1037 1039
+    condition: parenthesized_expression 1040 1071
+     '(' 1040 1041
+     binary_expression 1041 1070
+      left: field_expression 1041 1057
+       argument: identifier 1041 1046
+       operator: '->' 1046 1048
+       field: field_identifier 1048 1057
+      operator: '!=' 1058 1060
+      right: identifier 1061 1070
+     ')' 1070 1071
+    consequence: compound_statement 1072 1147
+     '{' 1072 1073
+     expression_statement 1082 1120
+      assignment_expression 1082 1119
+       left: field_expression 1082 1102
+        argument: identifier 1082 1087
+        operator: '->' 1087 1089
+        field: field_identifier 1089 1102
+       operator: '=' 1103 1104
+       right: identifier 1105 1119
+      ';' 1119 1120
+     return_statement 1129 1141
+      'return' 1129 1135
+      true 1136 1140
+      ';' 1140 1141
+     '}' 1146 1147
+   expression_statement 1153 1182
+    call_expression 1153 1181
+     function: field_expression 1153 1167
+      argument: identifier 1153 1158
+      operator: '->' 1158 1160
+      field: field_identifier 1160 1167
+     arguments: argument_list 1167 1181
+      '(' 1167 1168
+      identifier 1168 1173
+      ',' 1173 1174
+      false 1175 1180
+      ')' 1180 1181
+    ';' 1181 1182
+   if_statement 1188 1330
+    'if' 1188 1190
+    condition: parenthesized_expression 1191 1222
+     '(' 1191 1192
+     binary_expression 1192 1221
+      left: field_expression 1192 1208
+       argument: identifier 1192 1197
+       operator: '->' 1197 1199
+       field: field_identifier 1199 1208
+      operator: '!=' 1209 1211
+      right: identifier 1212 1221
+     ')' 1221 1222
+    consequence: compound_statement 1223 1330
+     '{' 1223 1224
+     expression_statement 1233 1256
+      call_expression 1233 1255
+       function: field_expression 1233 1248
+        argument: identifier 1233 1238
+        operator: '->' 1238 1240
+        field: field_identifier 1240 1248
+       arguments: argument_list 1248 1255
+        '(' 1248 1249
+        identifier 1249 1254
+        ')' 1254 1255
+      ';' 1255 1256
+     expression_statement 1265 1303
+      assignment_expression 1265 1302
+       left: field_expression 1265 1285
+        argument: identifier 1265 1270
+        operator: '->' 1270 1272
+        field: field_identifier 1272 1285
+       operator: '=' 1286 1287
+       right: identifier 1288 1302
+      ';' 1302 1303
+     return_statement 1312 1324
+      'return' 1312 1318
+      true 1319 1323
+      ';' 1323 1324
+     '}' 1329 1330
+   expression_statement 1336 1365
+    call_expression 1336 1364
+     function: field_expression 1336 1350
+      argument: identifier 1336 1341
+      operator: '->' 1341 1343
+      field: field_identifier 1343 1350
+     arguments: argument_list 1350 1364
+      '(' 1350 1351
+      identifier 1351 1356
+      ',' 1356 1357
+      false 1358 1363
+      ')' 1363 1364
+    ';' 1364 1365
+   if_statement 1371 1509
+    'if' 1371 1373
+    condition: parenthesized_expression 1374 1405
+     '(' 1374 1375
+     binary_expression 1375 1404
+      left: field_expression 1375 1391
+       argument: identifier 1375 1380
+       operator: '->' 1380 1382
+       field: field_identifier 1382 1391
+      operator: '!=' 1392 1394
+      right: identifier 1395 1404
+     ')' 1404 1405
+    consequence: compound_statement 1406 1509
+     '{' 1406 1407
+     expression_statement 1416 1439
+      call_expression 1416 1438
+       function: field_expression 1416 1431
+        argument: identifier 1416 1421
+        operator: '->' 1421 1423
+        field: field_identifier 1423 1431
+       arguments: argument_list 1431 1438
+        '(' 1431 1432
+        identifier 1432 1437
+        ')' 1437 1438
+      ';' 1438 1439
+     expression_statement 1448 1482
+      assignment_expression 1448 1481
+       left: field_expression 1448 1468
+        argument: identifier 1448 1453
+        operator: '->' 1453 1455
+        field: field_identifier 1455 1468
+       operator: '=' 1469 1470
+       right: identifier 1471 1481
+      ';' 1481 1482
+     return_statement 1491 1503
+      'return' 1491 1497
+      true 1498 1502
+      ';' 1502 1503
+     '}' 1508 1509
+   expression_statement 1515 1553
+    assignment_expression 1515 1552
+     left: field_expression 1515 1535
+      argument: identifier 1515 1520
+      operator: '->' 1520 1522
+      field: field_identifier 1522 1535
+     operator: '=' 1536 1537
+     right: identifier 1538 1552
+    ';' 1552 1553
+   return_statement 1558 1570
+    'return' 1558 1564
+    true 1565 1569
+    ';' 1569 1570
+   '}' 1571 1572
+ function_definition 1574 2577
+  type: primitive_type 1574 1578
+  declarator: function_declarator 1579 1675
+   declarator: identifier 1579 1617
+   parameters: parameter_list 1617 1675
+    '(' 1617 1618
+    parameter_declaration 1618 1631
+     type: primitive_type 1618 1622
+     declarator: pointer_declarator 1623 1631
+      '*' 1623 1624
+      declarator: identifier 1624 1631
+    ',' 1631 1632
+    parameter_declaration 1633 1647
+     type: type_identifier 1633 1640
+     declarator: pointer_declarator 1641 1647
+      '*' 1641 1642
+      declarator: identifier 1642 1647
+    ',' 1647 1648
+    parameter_declaration 1649 1674
+     type_qualifier 1649 1654
+      'const' 1649 1654
+     type: primitive_type 1655 1659
+     declarator: pointer_declarator 1660 1674
+      '*' 1660 1661
+      declarator: identifier 1661 1674
+    ')' 1674 1675
+  body: compound_statement 1676 2577
+   '{' 1676 1677
+   if_statement 1682 2051
+    'if' 1682 1684
+    condition: parenthesized_expression 1685 2022
+     '(' 1685 1686
+     binary_expression 1686 2021
+      left: call_expression 1686 1845
+       function: identifier 1686 1745
+       arguments: argument_list 1745 1845
+        '(' 1745 1746
+        identifier 1759 1764
+        ',' 1764 1765
+        identifier 1766 1779
+        ',' 1779 1780
+        char_literal 1781 1784
+         ''' 1781 1782
+         character 1782 1783
+         ''' 1783 1784
+        ',' 1784 1785
+        identifier 1786 1816
+        ',' 1816 1817
+        identifier 1818 1844
+        ')' 1844 1845
+      operator: '||' 1846 1848
+      right: call_expression 1857 2021
+       function: identifier 1857 1916
+       arguments: argument_list 1916 2021
+        '(' 1916 1917
+        identifier 1930 1935
+        ',' 1935 1936
+        identifier 1937 1950
+        ',' 1950 1951
+        char_literal 1952 1956
+         ''' 1952 1953
+         escape_sequence 1953 1955
+         ''' 1955 1956
+        ',' 1956 1957
+        identifier 1958 1990
+        ',' 1990 1991
+        identifier 1992 2020
+        ')' 2020 2021
+     ')' 2021 2022
+    consequence: compound_statement 2023 2051
+     '{' 2023 2024
+     return_statement 2033 2045
+      'return' 2033 2039
+      true 2040 2044
+      ';' 2044 2045
+     '}' 2050 2051
+   if_statement 2057 2556
+    'if' 2057 2059
+    condition: parenthesized_expression 2060 2095
+     '(' 2060 2061
+     subscript_expression 2061 2094
+      argument: identifier 2061 2074
+      '[' 2074 2075
+      index: identifier 2075 2093
+      ']' 2093 2094
+     ')' 2094 2095
+    consequence: compound_statement 2096 2556
+     '{' 2096 2097
+     expression_statement 2106 2148
+      assignment_expression 2106 2147
+       left: field_expression 2106 2126
+        argument: identifier 2106 2111
+        operator: '->' 2111 2113
+        field: field_identifier 2113 2126
+       operator: '=' 2127 2128
+       right: identifier 2129 2147
+      ';' 2147 2148
+     while_statement 2158 2270
+      'while' 2158 2163
+      condition: parenthesized_expression 2164 2217
+       '(' 2164 2165
+       binary_expression 2165 2216
+        left: binary_expression 2165 2188
+         left: field_expression 2165 2181
+          argument: identifier 2165 2170
+          operator: '->' 2170 2172
+          field: field_identifier 2172 2181
+         operator: '==' 2182 2184
+         right: char_literal 2185 2188
+          ''' 2185 2186
+          character 2186 2187
+          ''' 2187 2188
+        operator: '||' 2189 2191
+        right: binary_expression 2192 2216
+         left: field_expression 2192 2208
+          argument: identifier 2192 2197
+          operator: '->' 2197 2199
+          field: field_identifier 2199 2208
+         operator: '==' 2209 2211
+         right: char_literal 2212 2216
+          ''' 2212 2213
+          escape_sequence 2213 2215
+          ''' 2215 2216
+       ')' 2216 2217
+      body: compound_statement 2218 2270
+       '{' 2218 2219
+       expression_statement 2232 2260
+        call_expression 2232 2259
+         function: field_expression 2232 2246
+          argument: identifier 2232 2237
+          operator: '->' 2237 2239
+          field: field_identifier 2239 2246
+         arguments: argument_list 2246 2259
+          '(' 2246 2247
+          identifier 2247 2252
+          ',' 2252 2253
+          true 2254 2258
+          ')' 2258 2259
+        ';' 2259 2260
+       '}' 2269 2270
+     if_statement 2280 2371
+      'if' 2280 2282
+      condition: parenthesized_expression 2283 2334
+       '(' 2283 2284
+       binary_expression 2284 2333
+        left: binary_expression 2284 2305
+         left: field_expression 2284 2300
+          argument: identifier 2284 2289
+          operator: '->' 2289 2291
+          field: field_identifier 2291 2300
+         operator: '==' 2301 2303
+         right: number_literal 2304 2305
+        operator: '||' 2306 2308
+        right: binary_expression 2309 2333
+         left: field_expression 2309 2325
+          argument: identifier 2309 2314
+          operator: '->' 2314 2316
+          field: field_identifier 2316 2325
+         operator: '==' 2326 2328
+         right: char_literal 2329 2333
+          ''' 2329 2330
+          escape_sequence 2330 2332
+          ''' 2332 2333
+       ')' 2333 2334
+      consequence: compound_statement 2335 2371
+       '{' 2335 2336
+       return_statement 2349 2361
+        'return' 2349 2355
+        true 2356 2360
+        ';' 2360 2361
+       '}' 2370 2371
+     if_statement 2381 2550
+      'if' 2381 2383
+      condition: parenthesized_expression 2384 2410
+       '(' 2384 2385
+       binary_expression 2385 2409
+        left: field_expression 2385 2401
+         argument: identifier 2385 2390
+         operator: '->' 2390 2392
+         field: field_identifier 2392 2401
+        operator: '==' 2402 2404
+        right: char_literal 2405 2409
+         ''' 2405 2406
+         escape_sequence 2406 2408
+         ''' 2408 2409
+       ')' 2409 2410
+      consequence: compound_statement 2411 2550
+       '{' 2411 2412
+       expression_statement 2425 2453
+        call_expression 2425 2452
+         function: field_expression 2425 2439
+          argument: identifier 2425 2430
+          operator: '->' 2430 2432
+          field: field_identifier 2432 2439
+         arguments: argument_list 2439 2452
+          '(' 2439 2440
+          identifier 2440 2445
+          ',' 2445 2446
+          true 2447 2451
+          ')' 2451 2452
+        ';' 2452 2453
+       if_statement 2466 2540
+        'if' 2466 2468
+        condition: parenthesized_expression 2469 2495
+         '(' 2469 2470
+         binary_expression 2470 2494
+          left: field_expression 2470 2486
+           argument: identifier 2470 2475
+           operator: '->' 2475 2477
+           field: field_identifier 2477 2486
+          operator: '==' 2487 2489
+          right: char_literal 2490 2494
+           ''' 2490 2491
+           escape_sequence 2491 2493
+           ''' 2493 2494
+         ')' 2494 2495
+        consequence: compound_statement 2496 2540
+         '{' 2496 2497
+         return_statement 2514 2526
+          'return' 2514 2520
+          true 2521 2525
+          ';' 2525 2526
+         '}' 2539 2540
+       '}' 2549 2550
+     '}' 2555 2556
+   return_statement 2562 2575
+    'return' 2562 2568
+    false 2569 2574
+    ';' 2574 2575
+   '}' 2576 2577

@@ -1,0 +1,83 @@
+/// The icon sets for files.
+namespace potatui
+
+/// The ways to mark files in the explorer. Nerd Font needs such a font in the terminal.
+pub const ICON_SETS: [str; 5] = ["Symbols", "Nerd Font", "Emoji", "Letters", "None"]
+
+pub fn icon_note(set: str) -> str {
+    match set {
+        "Symbols" => "works in every terminal"
+        "Nerd Font" => "needs a Nerd Font in your terminal"
+        "Emoji" => "needs colour emoji"
+        "Letters" => "the file's ending"
+        _ => "names only"
+    }
+}
+
+/// A file's icon and the syntax colour it takes; "" is the muted colour.
+pub struct Icon { pub glyph: str, pub tone: str = "" }
+
+/// The kind of file, its nerd font glyph, emoji and colour.
+priv fn kind_of(path: str) -> (u32, str, str) {
+    let name = file_name(path)
+    if name == "Makefile" { return (0xE779, "🔧", "number") }
+    if name.starts_with(".git") { return (0xE702, "🌿", "keyword") }
+    if name == "LICENSE" { return (0xF0E3, "📜", "") }
+    match language_of(path) {
+        "rs" => (0xE7A8, "🦀", "number")
+        "blood" => (0xF043, "🩸", "property")
+        "c" => (0xE61E, "📘", "function")
+        "h" | "hpp" => (0xF0FD, "📗", "keyword")
+        "cc" | "cpp" | "cxx" => (0xE61D, "📘", "function")
+        "py" => (0xE73C, "🐍", "type")
+        "js" | "jsx" | "mjs" => (0xE74E, "📒", "variable.parameter")
+        "ts" | "tsx" => (0xE628, "📘", "function")
+        "go" => (0xE627, "🐹", "type")
+        "java" => (0xE738, "☕", "property")
+        "rb" => (0xE739, "💎", "property")
+        "php" => (0xE73D, "🐘", "keyword")
+        "lua" => (0xE620, "🌙", "function")
+        "html" | "htm" => (0xE736, "🌐", "number")
+        "css" | "scss" => (0xE749, "🎨", "function")
+        "json" => (0xE60B, "🔧", "variable.parameter")
+        "toml" | "yaml" | "yml" | "ini" | "conf" => (0xE615, "🔧", "")
+        "lock" => (0xF023, "🔒", "")
+        "md" => (0xE73E, "📝", "type")
+        "sh" | "bash" | "zsh" | "fish" => (0xE795, "🐚", "string")
+        "png" | "jpg" | "jpeg" | "gif" | "svg" | "webp" | "ico" => (0xF1C5, "🎨", "keyword")
+        "zip" | "gz" | "tar" | "xz" | "zst" => (0xF1C6, "📦", "number")
+        _ => (0xF15B, "📄", "")
+    }
+}
+
+pub fn icon(set: str, path: str, dir: bool, open: bool) -> Icon {
+    if dir {
+        return Icon { glyph: match set {
+            "Nerd Font" => std.text.from_scalar(if open { 0xF07C } else { 0xF07B })
+            "Emoji" => if open { "📂" } else { "📁" }
+            _ => if open { "▾" } else { "▸" }
+        } }
+    }
+    let (nerd, emoji, tone) = kind_of(path)
+    match set {
+        "Nerd Font" => Icon { glyph: std.text.from_scalar(nerd), tone: tone.clone() }
+        "Emoji" => Icon { glyph: emoji.clone() }
+        "Letters" => {
+            let e = if file_name(path) == "Makefile" { "mk" } else { language_of(path) }
+            let two = ""
+            let i: u64 = 0
+            while i < e.len() {
+                let end = std.text.next_grapheme(e, i)
+                if two.str_width() + e[i..end].str_width() > 2 { break }
+                two.push(e[i..end])
+                i = end
+            }
+            while two.str_width() < 2 { two.push(" ") }
+            Icon { glyph: std.text.ascii_lower_str(two), tone: tone.clone() }
+        }
+        "None" => Icon { glyph: "" }
+        _ => Icon { glyph: match language_of(path) {
+            "md" => "≡", "toml" | "json" | "yaml" | "yml" | "lock" => "⚙", "png" | "jpg" | "svg" => "▣", _ => "·"
+        } }
+    }
+}

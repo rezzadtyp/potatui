@@ -1,0 +1,200 @@
+/// The installed extensions and what they add.
+namespace potatui
+
+pub struct Installed {
+    pub manifest: Manifest
+    pub dir: str
+    pub has_wasm: bool
+    pub exec: bool = true
+    pub download: bool = true
+    /// Off until the user allows it: npm trees are large.
+    pub npm: bool = false
+}
+
+@derive(Default)
+pub struct Extensions {
+    pub query: str = ""
+    pub results: Vec<ExtMeta> = []
+    pub installed: Vec<Installed> = []
+    pub languages: Vec<Language> = []
+    pub snippets: Vec<Snippet> = []
+    pub themes: Vec<Theme> = []
+    pub suspended: bool = false
+    /// Memory of the running WASM modules.
+    pub host_kb: u64 = 0
+    pub host_modules: u64 = 0
+}
+
+/// Reads the extension in `dir` and adds what it declares. Nothing runs.
+pub fn Extensions.load(mut x: Extensions, dir: str) -> str needs { std.sys.Fs } fails { BadExtension } {
+    let text = std.sys.Fs.read_text(std.path.join(dir, "extension.toml")) ?? fail BadExtension { why: "$dir has no extension.toml" }
+    let m = parse_manifest(text)?
+    x.remove(m.id)
+    let themes = m.themes.clone()
+    if themes.len() == 0 { themes = listed(dir, "themes", ".json") }
+    for t in themes {
+        let file = inside(dir, t) ?? continue
+        let body = std.sys.Fs.read_text(file) ?? continue
+        let more = parse_themes(body)?
+        x.themes.append_move(move more)
+    }
+    let langs = m.languages.clone()
+    if langs.len() == 0 { langs = listed(dir, "languages", "") }
+    for l in langs {
+        let folder = inside(dir, l) ?? continue
+        let config = std.sys.Fs.read_text(std.path.join(folder, "config.toml")) ?? continue
+        let lang = parse_language(config)?
+        lang.highlights = std.sys.Fs.read_text(std.path.join(folder, "highlights.scm")) ?? ""
+        lang.indents = std.sys.Fs.read_text(std.path.join(folder, "indents.scm")) ?? ""
+        if inside(dir, "grammars/${lang.grammar}.wasm") is .Some(file) { let here = std.sys.Fs.exists(file) ?? false; if here && lang.grammar.len() > 0 { lang.grammar_file = file } }
+        x.languages.push(move lang)
+    }
+    for s in m.snippets {
+        let file = inside(dir, s) ?? continue
+        let body = std.sys.Fs.read_text(file) ?? continue
+        let name = file_name(file)
+        let more = parse_snippets(body, name[..name.rfind(".") ?? name.len()].clone())?
+        x.snippets.append_move(move more)
+    }
+    let id = m.id.clone()
+    let has_wasm = std.sys.Fs.exists(std.path.join(dir, "extension.wasm")) ?? false
+    x.installed.push(Installed { manifest: move m, dir: dir.clone(), has_wasm })
+    id
+}
+
+/// A path the manifest names, only when it stays in the extension's folder.
+priv fn inside(dir: str, rel: str) -> Option<str> {
+    let p = std.path.normalize(std.path.join(dir, rel))
+    if p.starts_with("${std.path.normalize(dir)}/") { .Some(p) } else { .None }
+}
+
+priv fn listed(dir: str, folder: str, suffix: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(std.path.join(dir, folder)) ?? [] {
+        if e.name.ends_with(suffix) { out.push("$folder/${e.name}") }
+    }
+    out.sort()
+    out
+}
+
+/// Loads every extension in `dir`; ones that fail are named in the answer.
+pub fn Extensions.load_all(mut x: Extensions, dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let bad: Vec<str> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.starts_with(".") { continue }
+        let path = std.path.join(dir, e.name)
+        try { let _ = x.load(path)? } catch { BadExtension { why } => bad.push("${e.name}: $why") }
+    }
+    bad
+}
+
+pub fn Extensions.forget(mut x: Extensions, id: str) { x.remove(id) }
+
+/// Forgets an extension's entry; `reload` then drops what it had added.
+fn Extensions.remove(mut x: Extensions, id: str) { x.installed.retain { i => i.manifest.id != id } }
+
+pub fn Extensions.find(x: Extensions, id: str) -> Option<u64> { x.installed.find_index { i => i.manifest.id == id } }
+
+pub fn Extensions.theme_names(x: Extensions) -> Vec<str> {
+    let out = [t.name.clone() for t in built_in_themes()]
+    for t in x.themes { if !out.contains(t.name) { out.push(t.name.clone()) } }
+    out
+}
+
+/// The extension language for a file name, by the longest suffix that matches.
+pub fn Extensions.language_for(x: Extensions, path: str) -> Option<u64> {
+    let name = file_name(path)
+    let best: Option<u64> = .None
+    let len: u64 = 0
+    for i in 0..x.languages.len() {
+        for s in x.languages[i].suffixes {
+            if s.len() > len && (name == s || name.ends_with(".$s")) { best = .Some(i); len = s.len() }
+        }
+    }
+    best
+}
+
+pub fn Extensions.comment_for(x: Extensions, path: str) -> str {
+    if x.language_for(path) is .Some(i) { if x.languages[i].comment.len() > 0 { return x.languages[i].comment.clone() } }
+    match language_of(path) {
+        "py" | "sh" | "toml" | "yaml" | "yml" | "rb" => "# "
+        "sql" | "lua" => "-- "
+        _ => "// "
+    }
+}
+
+/// What closes `open` in this file.
+pub fn Extensions.closer(x: Extensions, path: str, open: str) -> Option<str> {
+    if x.language_for(path) is .Some(i) {
+        for b in x.languages[i].brackets { if b.open == open { return .Some(b.close.clone()) } }
+        return .None
+    }
+    match open { "(" => .Some(")"), "[" => .Some("]"), "{" => .Some("}"), "\"" => .Some("\""), _ => .None }
+}
+
+/// `~/.config/potatui/extensions`, or under `$XDG_CONFIG_HOME`.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? std.path.join(std.sys.Env.var("HOME") ?? "/", ".config")
+    std.path.join(base, "potatui")
+}
+
+pub fn App.reload_extensions(mut a: App, dir: str) needs { std.sys.Fs } {
+    let keep: Vec<str> = []
+    for i in a.ext.installed { if !i.dir.starts_with("$dir/") { keep.push(i.dir.clone()) } }
+    let old = std.mem.take(mut a.ext)
+    a.ext = Extensions { query: old.query.clone(), results: old.results.clone(), suspended: old.suspended }
+    for i in 0..a.tabs.len() { a.tabs[i].paint.read = 0 }
+    let bad = a.ext.load_all(dir)
+    for k in keep { try { let _ = a.ext.load(k)? } catch { BadExtension { why } => bad.push(why) } }
+    for o in old.installed {
+        if a.ext.find(o.manifest.id) is .Some(i) {
+            a.ext.installed[i].exec = o.exec
+            a.ext.installed[i].download = o.download
+            a.ext.installed[i].npm = o.npm
+        }
+    }
+    if bad.len() > 0 { a.say("Extension problem: ${bad[0]}") }
+}
+
+/// Installs an extension from a folder, in place: edits to it count at the next start.
+/// A GitHub address is downloaded first.
+pub fn App.install_dev(mut a: App, dir: str) needs { std.sys.Fs } {
+    if dir.starts_with("https://github.com/") {
+        a.jobs.push(.InstallGithub(dir.trim()))
+        a.say("Downloading ${dir.trim()}...")
+        return
+    }
+    try {
+        let id = a.ext.load(std.path.normalize(dir))?
+        a.say("Loaded dev extension $id")
+        a.show_side(.Extensions)
+    } catch { BadExtension { why } => a.say(why) }
+}
+
+/// Whether Enter at the cursor starts a deeper line, by the language's own rules.
+pub fn App.goes_deeper(a: App, t: u64) -> bool {
+    let b: view Buffer = a.tabs[t]
+    if b.opens_block() { return true }
+    let i = a.ext.language_for(b.path) ?? return false
+    if a.ext.languages[i].deeper.len() == 0 { return false }
+    let line = b.rope.text(b.rope.line_start(b.line()), b.cursor)
+    try { regex.is_match(regex.Matcher.compile(a.ext.languages[i].deeper, regex.CompileOptions {})?, line) } catch { _ => false }
+}
+
+/// The extension that serves a file's language with its own code: its place, the server's id and
+/// the language's name.
+pub fn Extensions.server_for(x: Extensions, path: str) -> Option<(u64, str, str)> {
+    let l = x.language_for(path) ?? return .None
+    let name: view str = x.languages[l].name
+    for i in 0..x.installed.len() {
+        if !x.installed[i].has_wasm { continue }
+        for (id, langs) in x.installed[i].manifest.servers { if langs.contains(name) { return .Some((i, id.clone(), x.languages[l].name.clone())) } }
+    }
+    .None
+}
+
+pub fn App.toggle_host(mut a: App) {
+    a.ext.suspended = !a.ext.suspended
+    if a.ext.suspended { a.ext.host_kb = 0; a.ext.host_modules = 0 }
+    a.say(if a.ext.suspended { "Extension host suspended; its memory is free" } else { "Extension host resumes when needed" })
+}

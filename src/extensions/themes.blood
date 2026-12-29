@@ -1,0 +1,87 @@
+/// Zed theme files.
+namespace potatui
+
+/// `#rrggbb` or `#rrggbbaa`, laid over `under` by its alpha.
+pub fn parse_color(s: str, under: u32) -> Option<u32> {
+    if !s.starts_with("#") || (s.len() != 7 && s.len() != 9) { return .None }
+    let b = std.text.from_hex(s[1..]) ?? return .None
+    let a: u32 = if b.len() == 4 { b[3].to_u32() } else { 255 }
+    let out: u32 = 0
+    for i in 0..3u64 {
+        let sh: u32 = 16 - i.to_u32() * 8
+        out |= ((b[i].to_u32() * a + ((under >> sh) & 255) * (255 - a)) / 255) << sh
+    }
+    .Some(out)
+}
+
+/// The themes in a Zed theme file, as terminal colours.
+pub fn parse_themes(text: str) -> Vec<Theme> fails { BadExtension } {
+    let doc = try { std.json.decode_value_bytes(json_without_comments(text), 32)? } catch { _ => fail BadExtension { why: "the theme is not valid JSON" } }
+    let out: Vec<Theme> = []
+    let .Some(list) = doc.get_view("themes") else { fail BadExtension { why: "the file has no themes" } }
+    if list is .List(items) {
+        for i in 0..items.len() {
+            let .Some(style) = items.get(i).get_view("style") else { continue }
+            let name = json_str(items.get(i), "name")
+            out.push(theme_from(name, json_str(items.get(i), "appearance") != "light", style))
+        }
+    }
+    out
+}
+
+priv fn pick(style: std.json.Value, keys: [str], under: u32, other: u32) -> u32 {
+    for k in keys { if parse_color(json_str(style, k), under) is .Some(c) { return c } }
+    other
+}
+
+/// Mixes `a` and `b`, `pct` percent of `a`.
+pub fn mix(a: u32, b: u32, pct: u32) -> u32 {
+    let out: u32 = 0
+    for sh in [0u32, 8, 16] { out |= ((((a >> sh) & 255) * pct + ((b >> sh) & 255) * (100 - pct)) / 100) << sh }
+    out
+}
+
+priv fn theme_from(name: str, dark: bool, s: std.json.Value) -> Theme {
+    let base: u32 = if dark { 0x1B1E26 } else { 0xFAFAFA }
+    let bg = pick(s, ["editor.background", "background"], base, base)
+    let fg = pick(s, ["editor.foreground", "text"], bg, if dark { 0xD5DAE5 } else { 0x24292E })
+    let accent = pick(s, ["text.accent", "border.focused"], bg, fg)
+    let selection = mix(accent, bg, 30)
+    if s.get_view("players") is .Some(ps) { if ps.at_view(0) is .Some(p) { selection = parse_color(json_str(p, "selection"), bg) ?? selection } }
+    let syntax = Map.new<str, Ink>()
+    if s.get_view("syntax") is .Some(x) {
+        if x is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let v = values.get(i)
+                let .Some(c) = parse_color(json_str(v, "color"), bg) else { continue }
+                let weight = if v.get_view("font_weight") is .Some(w) { w.as_u64() ?? 400 } else { 400 }
+                syntax.insert(keys.get(i).clone(), Ink { rgb: c, bold: weight >= 600, italic: json_str(v, "font_style") == "italic" })
+            }
+        }
+    }
+    Theme {
+        name: name.clone(), dark, bg, fg, accent, selection
+        clear: json_str(s, "background.appearance") is "transparent" | "blurred"
+        muted: pick(s, ["text.muted"], bg, mix(fg, bg, 60))
+        panel: pick(s, ["panel.background", "surface.background"], bg, bg)
+        bar: pick(s, ["title_bar.background", "tab_bar.background"], bg, bg)
+        active_tab: pick(s, ["tab.active_background"], bg, bg)
+        border: pick(s, ["border", "border.variant"], bg, mix(fg, bg, 20))
+        hover: pick(s, ["element.hover", "ghost_element.hover"], bg, mix(fg, bg, 12))
+        line: pick(s, ["editor.active_line.background"], bg, mix(fg, bg, 6))
+        line_number: pick(s, ["editor.line_number"], bg, mix(fg, bg, 40))
+        active_number: pick(s, ["editor.active_line_number"], bg, fg)
+        error: pick(s, ["error"], bg, 0xF0717E)
+        warning: pick(s, ["warning"], bg, 0xE8BE6A)
+        ok: pick(s, ["success", "created"], bg, 0x8BD08F)
+        popup: pick(s, ["elevated_surface.background"], bg, mix(fg, bg, 8))
+        syntax: move syntax
+    }
+}
+
+pub fn App.use_theme(mut a: App, name: str) {
+    for t in a.ext.themes { if t.name == name { a.theme = t.clone() } }
+    for t in built_in_themes() { if t.name == name { a.theme = t.clone() } }
+    let _ = a.theme.recolor(a.settings.colors)
+    if a.is_clear() { a.theme.see_through() }
+}

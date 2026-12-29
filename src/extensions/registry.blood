@@ -1,0 +1,35 @@
+/// The list of extensions that can be installed.
+namespace potatui
+
+/// An entry of the Zed marketplace.
+pub struct ExtMeta { pub id: str, pub name: str, pub version: str, pub about: str, pub authors: str, pub downloads: u64, pub provides: Vec<str>, pub repository: str = "" }
+
+pub fn json_str(v: std.json.Value, key: str) -> str {
+    let .Some(x) = v.get_view(key) else { return "" }
+    x.as_str() ?? ""
+}
+
+/// The search answer of `api.zed.dev/extensions`.
+pub fn parse_registry(text: str) -> Vec<ExtMeta> fails { BadExtension } {
+    let doc = try { std.json.decode_value_bytes(text, 16)? } catch { _ => fail BadExtension { why: "the marketplace sent something that is not JSON" } }
+    let .Some(data) = doc.get_view("data") else { fail BadExtension { why: "the marketplace sent no list" } }
+    let out: Vec<ExtMeta> = []
+    if data is .List(items) {
+        for i in 0..items.len() {
+            let v = items.get(i)
+            let downloads = if v.get_view("download_count") is .Some(d) { d.as_u64() ?? 0 } else { 0 }
+            out.push(ExtMeta {
+                id: json_str(v, "id"), name: json_str(v, "name"), version: json_str(v, "version")
+                about: json_str(v, "description"), authors: json_lines(v, "authors").replace("\n", ", "), downloads
+                provides: json_list(v, "provides"), repository: json_str(v, "repository")
+            })
+        }
+    }
+    out
+}
+
+priv fn json_list(v: std.json.Value, key: str) -> Vec<str> {
+    let .Some(b) = v.get_view(key) else { return [] }
+    if b is .List(items) { return [items.get(i).as_str() ?? "" for i in 0..items.len()] }
+    []
+}

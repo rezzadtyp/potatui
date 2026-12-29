@@ -1,0 +1,85 @@
+namespace potatui
+
+priv fn read_all(mut p: Painter, mut a: App, from: u64) -> u64 needs { std.sys.Fs } {
+    let now = from
+    for _ in 0..500 { let ms = p.due(a, now) ?? return now; now += ms; let _ = p.tick(mut a, now) }
+    now
+}
+
+priv fn colours(mut a: App, line: u64) -> str {
+    let text = a.tabs[0].rope.line_text(line)
+    std.text.join([("${text[p.from..p.to]}:${p.capture}") for p in a.tabs[0].paints(line)], "|")
+}
+
+test "painter: the extension's grammar colours a file, follows edits and frees its memory" {
+    provide { std.sys.Host, Clipboard.Null } {
+        let a = App.new("fixtures", 80, 24)
+        let _ = a.ext.load("fixtures/toml")?
+        assert a.open("fixtures/toml/extension.toml")
+        let p = Painter {}
+        let now = read_all(mut p, mut a, 1000)
+        assert colours(mut a, 3) == "schema_version:property|=:operator|1:number"
+        assert p.count() == 1 && p.kb() > 0 && p.due(a, now) is .None
+        // An edit above moves the colours at once; a new read waits for a pause.
+        a.tabs[0].move_to(0, false)
+        a.tabs[0].type_text("# note\n", now, true)
+        assert colours(mut a, 4) == "schema_version:property|=:operator|1:number"
+        assert !p.tick(mut a, now) && p.due(a, now) == .Some(120)
+        now = read_all(mut p, mut a, now)
+        assert colours(mut a, 0) == "# note:comment" && p.due(a, now) is .None
+        // Suspending gives everything back, and the built-in lexer takes over.
+        a.ext.suspended = true
+        let _ = p.tick(mut a, now)
+        assert p.count() == 0 && p.due(a, now) is .None && a.tabs[0].paints(0).len() > 0
+    }
+}
+
+test "painter: indents.scm decides where Enter goes deeper" {
+    provide { std.sys.Host, Clipboard.Null } {
+        let a = App.new("fixtures", 80, 24)
+        let _ = a.ext.load("fixtures/toml")?
+        assert a.open("fixtures/toml/extension.toml")
+        a.tabs[0].select(0, a.tabs[0].rope.len())
+        a.tabs[0].type_text("xs = [1, 2]\ny = 3\n", 0, false)
+        let p = Painter {}
+        let _ = read_all(mut p, mut a, 1000)
+        a.tabs[0].move_to(8, false)
+        assert a.goes_deeper(0)
+        a.tabs[0].move_to(11, false)
+        assert !a.goes_deeper(0)
+        a.tabs[0].move_to(17, false)
+        assert !a.goes_deeper(0)
+    }
+}
+
+test "painter: a language's own indent pattern counts too" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        std.sys.Fs.make_dir_all("/x/languages/py")?
+        std.sys.write_text("/x/extension.toml", "id=\"py\"\nname=\"Py\"\nversion=\"1\"\nschema_version=1\n")?
+        std.sys.write_text("/x/languages/py/config.toml", "name=\"Py\"\npath_suffixes=[\"py\"]\nincrease_indent_pattern = \":\\\\s*$$\"\n")?
+        std.sys.write_text("/a.py", "def f():")?
+        let a = App.new("/", 80, 24)
+        let _ = a.ext.load("/x")?
+        assert a.open("/a.py")
+        a.tabs[0].move_to(8, false)
+        assert a.goes_deeper(0)
+        a.tabs[0].move_to(5, false)
+        assert !a.goes_deeper(0)
+    }
+}
+
+test "install: a download is unpacked where the extension asked, by its kind" {
+    provide { std.sys.MemFs } {
+        assert place_download("plain", "/w/a/file", 3)?.len() == 0 && std.sys.Fs.read_text("/w/a/file")? == "plain"
+        let _ = place_download(std.compress.gzip.compress("inside"), "/w/tool", 0)?
+        assert std.sys.Fs.read_text("/w/tool")? == "inside"
+        let z = zip.Archive.new()
+        z.put("bin/run", "zipped", .Stored)?
+        let _ = place_download(z.to_bytes(), "/w/z", 2)?
+        assert std.sys.Fs.read_text("/w/z/bin/run")? == "zipped"
+        let evil = zip.Archive.new()
+        try { evil.put("../../out", "x", .Stored)? } catch { _ => () }
+        let refused = try { place_download(evil.to_bytes(), "/w/e", 2)?.len() == 0 } catch { _ => true }
+        assert refused && !(std.sys.Fs.exists("/out")?)
+    }
+}

@@ -1,0 +1,156 @@
+/// Open files: opening, saving, closing, and following changes on disk.
+namespace potatui
+
+pub fn App.open(mut a: App, path: str) -> bool needs { std.sys.Fs } {
+    a.focus = .Editor
+    for i in 0..a.tabs.len() {
+        if a.tabs[i].path == path { a.shown[a.pane] = i; return true }
+    }
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => { a.say("Cannot open $path"); return false }
+    }
+    if has_zero(bytes.view_of()[..std.num.min(bytes.len(), 8000)]) {
+        a.say("${file_name(path)} is a binary file")
+        return false
+    }
+    a.tabs.push(Buffer.load(path, move bytes))
+    a.shown[a.pane] = a.tabs.len() - 1
+    a.jobs.push(.LspOpen(path.clone()))
+    true
+}
+
+pub fn App.save(mut a: App, now: u64) needs { std.sys.Fs } {
+    let .Some(t) = a.current() else { return }
+    if a.tabs[t].path.len() == 0 { a.ask_new(.SaveAs); return }
+    let path = a.tabs[t].path.clone()
+    a.tabs[t].tidy(a.settings.trim_on_save, a.settings.newline_on_save, now)
+    let bytes = a.tabs[t].rope.bytes(0, a.tabs[t].rope.len())
+    try {
+        std.sys.Fs.write(path, bytes)?
+        a.tabs[t].mark_saved()
+        a.say("Saved ${file_name(path)}")
+        a.files = .None
+        a.refresh_tree()
+        if path == a.settings_path { a.say("Settings applied"); a.load_settings() }
+    } catch { std.sys.IoError { .. } => a.say("Cannot save $path") }
+}
+
+/// Closes a tab. A changed file needs a second try, so a stray click loses nothing.
+pub fn App.close_tab(mut a: App, t: u64) {
+    if t >= a.tabs.len() { return }
+    if a.tabs[t].is_dirty() && !a.sure {
+        a.sure = true
+        a.say("${a.tabs[t].name()} has unsaved changes. Close it again to discard them.")
+        return
+    }
+    a.sure = false
+    let _ = try a.tabs.remove(t)
+    for p in 0..2u64 { if a.shown[p] > t || (a.shown[p] == t && t > 0 && t == a.tabs.len()) { a.shown[p] -= 1 } }
+    a.hover = .None
+}
+
+/// Moves a tab, keeping each pane on the file it shows.
+pub fn App.move_tab(mut a: App, from: u64, to: u64) {
+    if from >= a.tabs.len() || to >= a.tabs.len() || from == to { return }
+    let at = from
+    while at != to {
+        let next = if to > at { at + 1 } else { at - 1 }
+        a.tabs.swap(at, next)
+        for p in 0..2u64 { if a.shown[p] == at { a.shown[p] = next } else if a.shown[p] == next { a.shown[p] = at } }
+        at = next
+    }
+}
+
+/// Takes in changes that other programs made: to the folders shown, and to these files.
+pub fn App.disk_changed(mut a: App, tree: bool, paths: Vec<str>, now: u64) needs { std.sys.Fs } {
+    if tree { a.files = .None; a.refresh_tree() }
+    for p in paths { if a.is_own_move(p, now) { continue }; if a.tabs.find_index({ b => b.path == p }) is .Some(t) { a.reload(t, now) } }
+}
+
+/// Reads a tab's file again. Unsaved changes are kept, and the user is told.
+priv fn App.reload(mut a: App, t: u64, now: u64) needs { std.sys.Fs } {
+    let disk = std.sys.Fs.read(a.tabs[t].path) ?? return
+    let old = a.tabs[t].rope.bytes(0, a.tabs[t].rope.len())
+    if disk == old || has_zero(disk.view_of()[..std.num.min(disk.len(), 8000)]) { return }
+    if a.tabs[t].is_dirty() { a.say("${a.tabs[t].name()} changed on disk. Saving replaces that version."); return }
+    // Only the part that differs, so the cursor, the view and undo survive.
+    let most = std.num.min(old.len(), disk.len())
+    let head: u64 = 0
+    while head < most && old[head] == disk[head] { head += 1 }
+    while head > 0 && head < most && (old[head] & 0xC0) == 0x80 { head -= 1 }
+    let tail: u64 = 0
+    while tail < most - head && old[old.len() - 1 - tail] == disk[disk.len() - 1 - tail] { tail += 1 }
+    while tail > 0 && (old[old.len() - tail] & 0xC0) == 0x80 { tail -= 1 }
+    let (cursor, top) = (a.tabs[t].cursor, a.tabs[t].top)
+    let end = old.len() - tail
+    a.tabs[t].replace(head, end, disk.view_of()[head..disk.len() - tail], now, false)
+    a.tabs[t].mark_saved()
+    let at = if cursor <= head { cursor } else if cursor >= end { cursor - end + disk.len() - tail } else { head }
+    a.tabs[t].move_to(at, false)
+    a.tabs[t].top = std.num.min(top, less(a.tabs[t].rope.line_count(), 1))
+}
+
+/// Opens `path` with the cursor at a line and byte column.
+pub fn App.jump(mut a: App, path: str, line: u64, col: u64) needs { std.sys.Fs } {
+    if !a.open(path) { return }
+    let .Some(t) = a.current() else { return }
+    let at = std.num.min(a.tabs[t].rope.line_start(line) + col, a.tabs[t].rope.line_end(line))
+    a.tabs[t].move_to(at, false)
+    let h = a.layout().panes[a.pane].h
+    a.tabs[t].top = less(line, h / 3)
+    a.reveal_cursor()
+}
+
+pub fn gutter_width(b: Buffer) -> u64 { if !b.numbers { 1 } else { std.num.max("${b.rope.line_count()}".len(), 3) + 2 } }
+
+pub fn App.reveal_cursor(mut a: App) {
+    let .Some(t) = a.current() else { return }
+    let r = a.layout().panes[a.pane]
+    let w = less(r.w, gutter_width(a.tabs[t]) + 1)
+    a.tabs[t].reveal(r.h, w)
+}
+
+pub fn App.copy_text(mut a: App, cut: bool, now: u64) needs { Clipboard } {
+    let .Some(t) = a.current() else { return }
+    let whole = a.tabs[t].selection() is .None
+    if whole {
+        let line = a.tabs[t].line()
+        let from = a.tabs[t].rope.line_start(line)
+        let to = a.tabs[t].rope.line_start(line + 1)
+        a.clip = a.tabs[t].rope.text(from, to)
+        if cut { a.tabs[t].replace(from, to, "", now, false) }
+    } else {
+        a.clip = a.tabs[t].selected_text()
+        if cut { a.tabs[t].type_text("", now, false) }
+    }
+    Clipboard.write_text(a.clip)
+    a.jobs.push(.Osc52(a.clip.clone()))
+}
+
+pub fn App.step_tab(mut a: App, forward: bool) {
+    let n = a.tabs.len()
+    if n == 0 { return }
+    a.shown[a.pane] = (a.shown[a.pane] + if forward { 1 } else { n - 1 }) % n
+}
+
+/// Shows the tab numbered `n` from 1.
+pub fn App.show_tab(mut a: App, n: u64) {
+    if n == 0 || n > a.tabs.len() { a.say("There is no tab $n"); return }
+    a.shown[a.pane] = n - 1
+    a.focus = .Editor
+}
+
+pub fn App.paste(mut a: App, text: str, now: u64) needs { std.sys.Fs } {
+    if a.palette is .Some(p) {
+        let kept = if a.fresh { "" } else { p.query.clone() }
+        a.fresh = false
+        a.palette = .Some(Palette { query: "$kept${text.trim()}", ..p.clone() })
+        a.fill_palette()
+        return
+    }
+    match a.focus {
+        .Drawer => a.jobs.push(.TerminalInput(text.clone()))
+        .Side => a.edit_field(.Some(text.trim()))
+        .Editor => if a.current() is .Some(t) { a.tabs[t].type_text(text, now, false); a.reveal_cursor() }
+    }
+}

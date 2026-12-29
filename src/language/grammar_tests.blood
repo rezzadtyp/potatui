@@ -1,0 +1,76 @@
+namespace potatui
+
+priv fn whole(mut g: Grammar, text: Vec<u8>) -> str fails { BadModule } {
+    let p = g.parse(text)?
+    while !p.step(mut g, 1000)? {}
+    let t = p.tree(g)
+    t.show(g)
+}
+
+priv fn first_change(got: str, want: str) -> str {
+    let a = std.text.lines(got)
+    let b = std.text.lines(want)
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let x = if i < a.len() { a[i].clone() } else { "(end)" }
+        let y = if i < b.len() { b[i].clone() } else { "(end)" }
+        if x != y { return "line ${i + 1} of ${b.len()}: got <$x> want <$y>" }
+    }
+    ""
+}
+
+test "grammar: trees equal the official tree-sitter library's, node for node" {
+    provide { std.sys.Host } {
+        for (file, lang) in [("a.c", "c"), ("a.py", "python"), ("bad.py", "python"), ("a.json", "json"), ("a.js", "javascript"), ("a.toml", "toml")] {
+            let at = if lang == "toml" { "fixtures/toml/grammars/toml.wasm" } else { "fixtures/grammars/$lang.wasm" }
+            let g = Grammar.load(std.sys.Fs.read(at)?, lang)?
+            let got = whole(mut g, std.sys.Fs.read("fixtures/grammars/$file")?)?
+            std.r#test.assert_eq(file, first_change(got, std.sys.Fs.read_text("fixtures/grammars/$file.tree")?), "")
+        }
+    }
+}
+
+test "grammar: any cut or damage to a file still gives a tree that covers it" (seed: u64) {
+    provide { std.sys.Host } {
+        let g = Grammar.load(std.sys.Fs.read("fixtures/grammars/c.wasm")?, "c")?
+        let text = std.sys.Fs.read("fixtures/grammars/a.c")?
+        let r = seed * 7919 + 17
+        for _ in 0..6 {
+            let from = step(mut r) % text.len()
+            let bad = text.view_of()[from..from + std.num.min(400, text.len() - from)].to_vec()
+            for _ in 0..3 { let k = step(mut r) % bad.len(); bad[k] = step(mut r).to_u8() }
+            let p = g.parse(bad)?
+            while !p.step(mut g, 1000)? {}
+            let t = p.tree(g)
+            assert t.nodes.len() > 0 && t.nodes[0].end.to_u64() == bad.len()
+            for n in t.nodes { assert n.start <= n.end && n.end.to_u64() <= bad.len() }
+        }
+    }
+}
+
+test "query: the real TOML highlights and indents" {
+    provide { std.sys.Host } {
+        let g = Grammar.load(std.sys.Fs.read("fixtures/toml/grammars/toml.wasm")?, "toml")?
+        let text = "# hi\nname = \"a\\n\"\nxs = [1, true]\n"
+        let p = g.parse(std.bytes.of_str(text))?
+        while !p.step(mut g, 1000)? {}
+        let t = p.tree(g)
+        let q = Query.parse(std.sys.Fs.read_text("fixtures/toml/languages/toml/highlights.scm")?, g)
+        let said = [("${text[r.from..r.to]}:${q.captures[r.capture.to_u64()]}") for r in q.runs(t, q.run(t, 0, t.nodes.len()))]
+        std.r#test.assert_eq("${std.text.join(said, "|")}", std.text.join(said, "|"), "# hi:comment|name:property|=:operator|\"a:string|\\n:string.escape|\":string|xs:property|=:operator|[:punctuation.bracket|1:number|,:punctuation.delimiter|true:constant|]:punctuation.bracket")
+        let i = Query.parse(std.sys.Fs.read_text("fixtures/toml/languages/toml/indents.scm")?, g).indents(t)
+        assert i.len() == 1 && i[0].from == 23 && i[0].to == 31
+    }
+}
+
+test "query: predicates, fields, anchors, alternatives and later rules" {
+    provide { std.sys.Host } {
+        let g = Grammar.load(std.sys.Fs.read("fixtures/grammars/c.wasm")?, "c")?
+        let text = "int MAX = f(x, y);"
+        let p = g.parse(std.bytes.of_str(text))?
+        while !p.step(mut g, 1000)? {}
+        let t = p.tree(g)
+        let q = Query.parse("(identifier) @variable ((identifier) @constant (#match? @constant \"^[A-Z]+$\")) (call_expression function: (identifier) @function) (argument_list . (_) @first) [\"(\" \")\"] @bracket ((primitive_type) @type (#any-of? @type \"int\" \"char\")) ((identifier) @no (#eq? @no \"zz\"))", g)
+        let said = [("${text[r.from..r.to]}:${q.captures[r.capture.to_u64()]}") for r in q.runs(t, q.run(t, 0, t.nodes.len()))]
+        std.r#test.assert_eq("${std.text.join(said, "|")}", std.text.join(said, "|"), "int:type|MAX:constant|f:function|(:bracket|x:first|y:variable|):bracket")
+    }
+}

@@ -1,0 +1,139 @@
+/// Unpacks a downloaded extension.
+namespace potatui
+
+priv const MAX_UNPACKED: u64 = 200_000_000
+
+pub struct PackedFile { pub path: str, pub bytes: Vec<u8>, pub exec: bool = false }
+
+/// Whether an id is safe as a folder name.
+pub fn good_id(id: str) -> bool {
+    if id.len() == 0 || id.len() > 80 || id.starts_with(".") { return false }
+    for c in std.bytes.of_str(id) {
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false }
+    }
+    true
+}
+
+/// The regular files of a `.tar.gz`. Links and paths that leave the folder are refused.
+pub fn unpack(archive: [u8]) -> Vec<PackedFile> fails { BadExtension } {
+    let plain = try { std.compress.gzip.decompress(archive, MAX_UNPACKED)? } catch { _ => fail BadExtension { why: "the download is not a gzip archive" } }
+    let r = tar.Reader.new()
+    r.push(plain)
+    r.finish()
+    let out: Vec<PackedFile> = []
+    let open = false
+    loop {
+        let step = try { r.next()? } catch { _ => fail BadExtension { why: "the download is not a tar archive" } }
+        match step {
+            .Entry { header } => {
+                open = header.kind == .Regular
+                if open {
+                    let p = std.path.normalize(header.path)
+                    if p.starts_with("/") || p == ".." || p.starts_with("../") { fail BadExtension { why: "the archive has an unsafe path" } }
+                    out.push(PackedFile { path: p, bytes: [], exec: (header.mode & 0x49) != 0 })
+                }
+            }
+            .Data { at, len } => if open { let k = out.len() - 1; out[k].bytes.push_bytes(r.buffer()[at..at + len]) }
+            .EntryEnd => ()
+            .End | .NeedMore => return out
+        }
+    }
+}
+
+priv fn unpack_zip(archive: [u8]) -> Vec<PackedFile> fails { BadExtension } {
+    let out: Vec<PackedFile> = []
+    try {
+        let z = zip.Archive.from_bytes(archive)?
+        let list = z.entries()
+        for i in 0..list.len() {
+            let p = std.path.normalize(list[i].path)
+            if p.starts_with("/") || p == ".." || p.starts_with("../") { fail BadExtension { why: "the archive has an unsafe path" } }
+            let mode = list[i].external_attrs >> 16
+            // Folders come from the files in them; links are not followed.
+            if list[i].path.ends_with("/") || (mode & 0xF000) == 0xA000 { continue }
+            out.push(PackedFile { path: p, bytes: z.bytes_at(i, zip.Options.default())?, exec: (mode & 0x49) != 0 })
+        }
+    } catch { BadExtension { why } => fail BadExtension { why }, _ => fail BadExtension { why: "the download is not a zip archive" } }
+    out
+}
+
+/// Puts what an extension downloaded where it asked: a gzip file, a tar archive, a zip archive or
+/// the file itself. Returns the files that must be made executable.
+pub fn place_download(bytes: [u8], to: str, kind: u64) -> Vec<str> needs { std.sys.Fs } fails { BadExtension, std.sys.IoError } {
+    let run: Vec<str> = []
+    std.sys.Fs.make_dir_all(if kind == 1 || kind == 2 { to.clone() } else { std.path.parent(to) ?? "/" })?
+    match kind {
+        0 => { let plain = try { std.compress.gzip.decompress(bytes, MAX_UNPACKED)? } catch { _ => fail BadExtension { why: "the download is not a gzip file" } }; std.sys.Fs.write(to, plain)? }
+        1 | 2 => for f in if kind == 1 { unpack(bytes)? } else { unpack_zip(bytes)? } {
+            let at = std.path.join(to, f.path)
+            std.sys.Fs.make_dir_all(std.path.parent(at) ?? to.clone())?
+            std.sys.Fs.write(at, f.bytes.clone())?
+            if f.exec { run.push(at) }
+        }
+        _ => std.sys.Fs.write(to, bytes.to_vec())?
+    }
+    run
+}
+
+/// Checks a download against the server's ETag, which is the object's MD5, when it has that form.
+pub fn verify(archive: [u8], headers: str) fails { BadExtension } {
+    for line in headers.split("\n") {
+        let l = std.text.ascii_lower_str(line.trim())
+        if !l.starts_with("etag:") { continue }
+        let tag = l[5..].trim().replace("\"", "")
+        let raw = std.text.from_hex(tag) ?? []
+        if raw.len() == 16 {
+            let sum = std.crypto.md5(archive)
+            if raw != sum.to_vec() { fail BadExtension { why: "the checksum does not match" } }
+        }
+    }
+}
+
+/// Writes an extension beside the others. The old version is replaced only once the new is whole.
+pub fn put_extension(dir: str, id: str, files: Vec<PackedFile>) needs { std.sys.Fs } fails { BadExtension, std.sys.IoError } {
+    if !good_id(id) { fail BadExtension { why: "bad extension id" } }
+    let found = files.find_index { f => f.path == "extension.toml" }
+    let .Some(k) = found else { fail BadExtension { why: "the archive has no extension.toml" } }
+    let m = parse_manifest(std.text.from_utf8_lossy(files[k].bytes))?
+    if m.id != id { fail BadExtension { why: "the archive holds ${m.id}, not $id" } }
+    let next = std.path.join(dir, ".new-$id")
+    if std.sys.Fs.exists(next)? { std.sys.Fs.remove_tree(next)? }
+    std.sys.Fs.make_dir_all(next)?
+    for f in files {
+        let to = std.path.join(next, f.path)
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? next.clone())?
+        std.sys.Fs.write(to, f.bytes.clone())?
+    }
+    drop_extension(dir, id)?
+    std.sys.Fs.rename(next, std.path.join(dir, id))?
+}
+
+pub fn drop_extension(dir: str, id: str) needs { std.sys.Fs } fails { BadExtension, std.sys.IoError } {
+    if !good_id(id) { fail BadExtension { why: "bad extension id" } }
+    let at = std.path.join(dir, id)
+    if std.sys.Fs.exists(at)? { std.sys.Fs.remove_tree(at)? }
+}
+
+/// Drops the folder GitHub wraps a repository in.
+pub fn strip_top(mut files: Vec<PackedFile>) {
+    for i in 0..files.len() { files[i].path = files[i].path[(files[i].path.find("/") ?? return) + 1..].clone() }
+}
+
+/// The id in an archive's own manifest.
+pub fn packed_id(files: Vec<PackedFile>) -> str fails { BadExtension } {
+    let .Some(k) = files.find_index({ f => f.path == "extension.toml" }) else { fail BadExtension { why: "the archive has no extension.toml" } }
+    parse_manifest(std.text.from_utf8_lossy(files[k].bytes))?.id
+}
+
+/// `owner/name` of a GitHub address, or nothing for any other.
+pub fn github_repo(url: str) -> Option<str> {
+    if !url.starts_with("https://github.com/") { return .None }
+    let rest = url[19..].clone()
+    let parts: Vec<str> = [p.clone() for p in rest.split("/")]
+    if parts.len() < 2 { return .None }
+    let name = if parts[1].ends_with(".git") { parts[1][..parts[1].len() - 4].clone() } else { parts[1].clone() }
+    if good_id(parts[0]) && good_id(name) { .Some("${parts[0]}/$name") } else { .None }
+}
+
+/// Text made safe inside a query string.
+pub fn query_escape(s: str) -> str { uri_of(s).replace("file://", "").replace("/", "%2F") }
