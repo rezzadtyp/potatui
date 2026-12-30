@@ -160,6 +160,7 @@ priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) needs { std
     match chord {
         "enter" => { let more = a.goes_deeper(t); a.tabs[t].newline(now, more) }
         "backspace" | "shift-backspace" => a.tabs[t].backspace(now)
+        "alt-backspace" | "ctrl-backspace" => a.tabs[t].delete_word_back(now)
         "delete" => a.tabs[t].delete_forward(now)
         "tab" => a.tab_key(t, now)
         "escape" => { let at = a.tabs[t].cursor; a.tabs[t].move_to(at, false) }

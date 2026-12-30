@@ -185,3 +185,39 @@ test "delete line: the key does nothing outside the editor" {
         assert r.text() == before
     }
 }
+
+test "delete word: alt-backspace deletes the word before the cursor" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        let before = r.text()
+        let (x, y) = r.find("total = 1")
+        r.click(x + 5, y)
+        r.key(terminal.KEY_BACKSPACE, terminal.MOD_ALT)
+        assert r.text().contains("let  = 1;")
+        r.ctrl('z')
+        assert r.text() == before
+    }
+}
+
+test "delete word: blanks, punctuation, line starts and selections" {
+    let b = Buffer.new("", "one\n  foo.bar();  ")
+    b.move_to(18, false)
+    b.delete_word_back(0)
+    assert b.text() == "one\n  foo.bar"
+    b.delete_word_back(0)
+    assert b.text() == "one\n  foo."
+    b.delete_word_back(0)
+    b.delete_word_back(0)
+    assert b.text() == "one\n  "
+    // Indentation goes without the line above it.
+    b.delete_word_back(0)
+    assert b.text() == "one\n"
+    b.delete_word_back(0)
+    assert b.text() == "one"
+    b.select(0, 2)
+    b.delete_word_back(0)
+    assert b.text() == "e" && b.cursor == 0
+    b.delete_word_back(0)
+    assert b.text() == "e"
+}

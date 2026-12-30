@@ -355,6 +355,21 @@ pub fn Buffer.backspace(mut b: Buffer, now_ms: u64) {
     b.replace(from, to, "", now_ms, true)
 }
 
+/// Deletes back over blanks and then one word or run of punctuation. It stays on the line, except
+/// at its start, where only the line break goes.
+pub fn Buffer.delete_word_back(mut b: Buffer, now_ms: u64) {
+    let start = b.rope.line_start(b.line())
+    if b.selection() is .Some(_) || b.cursor == start { b.backspace(now_ms); return }
+    let to = b.cursor
+    let from = to
+    while from > start && char_class(b.rope.byte_at(from - 1)) == 1 { from -= 1 }
+    if from > start {
+        let class = char_class(b.rope.byte_at(from - 1))
+        while from > start && char_class(b.rope.byte_at(from - 1)) == class { from -= 1 }
+    }
+    b.replace(from, to, "", now_ms, false)
+}
+
 pub fn Buffer.delete_forward(mut b: Buffer, now_ms: u64) {
     if b.selection() is .Some(s) { b.replace(s.0, s.1, "", now_ms, false); return }
     let from = b.cursor
