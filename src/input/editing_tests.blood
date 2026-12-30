@@ -136,3 +136,52 @@ test "phase 4: ctrl-click asks for the definition in UTF-16 columns" {
         assert r.app.jobs.contains(.LspRequest { method: "textDocument/definition", path: "/p/a.rs", line: 0, col: 7, extra: "" })
     }
 }
+
+test "delete line: the cursor's line goes and the column stays" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        let before = r.text()
+        let (x, y) = r.find("total = 1")
+        r.click(x, y)
+        r.key('k', terminal.MOD_ALT)
+        assert r.text() == "fn main() {\n    print(total);\n}\n"
+        assert r.app.tabs[0].line() == 1 && r.app.tabs[0].col() == 8
+        r.ctrl('z')
+        assert r.text() == before
+        r.key('k', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+        assert r.text() == "fn main() {\n    print(total);\n}\n"
+    }
+}
+
+test "delete line: selected lines, the last line and CRLF" {
+    let b = Buffer.new("", "a\nb\nc\nd")
+    // Ends at the start of `d`, which is not part of it.
+    b.select(2, 6)
+    b.delete_lines(0)
+    assert b.text() == "a\nd"
+    b.move_to(3, false)
+    b.delete_lines(0)
+    assert b.text() == "a" && b.cursor == 1
+    b.delete_lines(0)
+    assert b.text() == "" && b.cursor == 0
+    b.delete_lines(0)
+    assert b.text() == ""
+    let w = Buffer.new("", "a\r\nb\r\nc")
+    w.move_to(3, false)
+    w.delete_lines(0)
+    assert w.text() == "a\r\nc"
+    w.delete_lines(0)
+    assert w.text() == "a"
+}
+
+test "delete line: the key does nothing outside the editor" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        let before = r.text()
+        r.app.focus = .Side
+        r.key('k', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+        assert r.text() == before
+    }
+}

@@ -1,14 +1,10 @@
-/// One open file: its text, cursor, selection and undo history.
 namespace potatui
 
 pub const TAB_WIDTH: u64 = 4
-/// Typing that continues within this time joins the same undo step.
 priv const COALESCE_MS: u64 = 700
 
 pub struct Edit { pub at: u64, pub removed: Vec<u8>, pub added: Vec<u8> }
 
-/// One state in the undo tree. Undo goes to `parent`; redo goes to `next`, the child used last.
-/// A new edit after an undo adds a sibling, so older branches stay reachable.
 priv struct Revision {
     parent: u64
     next: u64 = 0
@@ -24,22 +20,18 @@ pub struct Buffer {
     pub path: str
     pub crlf: bool
     pub cursor: u64 = 0
-    /// Where the selection started; equal to `cursor` when nothing is selected.
     pub anchor: u64 = 0
     priv goal: Option<u64> = .None
     pub top: u64 = 0
     pub left: u64 = 0
-    /// From the settings: columns to a tab stop, whether Tab types spaces, and line numbers.
     pub tab: u64 = TAB_WIDTH
     pub spaces: bool = true
     pub numbers: bool = true
     priv revs: Vec<Revision>
     priv rev: u64 = 0
     priv saved: u64 = 0
-    /// Goes up on each change to the text, so caches know when they are stale.
     pub version: u64 = 1
     pub paint: Highlighter = Highlighter {}
-    /// Set for an image file, which has no text and cannot be edited.
     pub picture: Option<Picture> = .None
 }
 
@@ -370,6 +362,21 @@ pub fn Buffer.delete_forward(mut b: Buffer, now_ms: u64) {
     let to = b.cursor
     b.cursor = from
     b.replace(from, to, "", now_ms, false)
+}
+
+/// Deletes the line of the cursor, or each selected line. The cursor keeps its column.
+pub fn Buffer.delete_lines(mut b: Buffer, now_ms: u64) {
+    let (from, to) = b.selection() ?? (b.cursor, b.cursor)
+    let first = b.rope.line_of(from)
+    let last = b.rope.line_of(if to > from { to - 1 } else { to })
+    let col = b.col()
+    // The last line has no line break of its own, so the one before it goes.
+    let at_end = last + 1 >= b.rope.line_count()
+    let lo = if at_end && first > 0 { b.rope.line_end(first - 1) } else { b.rope.line_start(first) }
+    let hi = if at_end { b.rope.len() } else { b.rope.line_start(last + 1) }
+    b.replace(lo, hi, "", now_ms, false)
+    let at = b.at(first, col)
+    b.move_to(at, false)
 }
 
 /// Adds or removes `prefix` at the start of each selected line, as one undo step.

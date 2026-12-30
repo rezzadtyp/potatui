@@ -134,6 +134,7 @@ Press `Alt+/` in potatui for the full list, which you can search. These are the 
 | `Ctrl+F` / `Ctrl+Alt+F` | Find in this file / in all files |
 | `Ctrl+G` | Go to a line |
 | `Ctrl+/` | Toggle comment |
+| `Alt+K` or `Ctrl+Shift+K` | Delete the line, or all selected lines |
 | `F12` / `F2` | Go to definition / rename symbol |
 | `Ctrl+Space` | Suggestions |
 | `F8` / `Shift+F8` | Next / previous problem |

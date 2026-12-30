@@ -47,6 +47,9 @@ pub fn App.run(mut a: App, id: str, now: u64) needs { std.sys.Fs, Clipboard } {
         }
         "editor::SelectAll" => if a.in_shell() { a.select_all_shell() } else if t is .Some(i) { let n = a.tabs[i].rope.len(); a.tabs[i].select(0, n) }
         "editor::SelectLine" => if t is .Some(i) { a.select_line(i) }
+        // Its key also gets here from the terminal and the sidebar, where the line is not what was meant.
+        "editor::DeleteLine" => if a.focus != .Editor { a.say("Click in the editor to delete a line") }
+            else if t is .Some(i) { a.tabs[i].delete_lines(now) }
         "editor::ToggleComments" => if t is .Some(i) {
             let prefix = a.ext.comment_for(a.tabs[i].path)
             a.tabs[i].toggle_prefix(prefix, now)

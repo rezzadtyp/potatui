@@ -33,7 +33,8 @@ pub fn App.open_menu(mut a: App, hit: Hit, x: u64, y: u64) {
                 ("Cut", "editor::Cut"), ("Copy", "editor::Copy"), ("Paste", "editor::Paste"), ("Select All", "editor::SelectAll"), ("", "")
                 ("Undo", "editor::Undo"), ("Redo", "editor::Redo"), ("", "")
                 ("Find in This File", "buffer_search::Deploy"), ("Go to Definition", "editor::GoToDefinition")
-                ("Rename Symbol", "editor::Rename"), ("Toggle Comment", "editor::ToggleComments"), ("", "")
+                ("Rename Symbol", "editor::Rename"), ("Toggle Comment", "editor::ToggleComments")
+                ("Delete Line", "editor::DeleteLine"), ("", "")
                 ("Save", "workspace::Save"), ("Reveal in Explorer", "project_panel::RevealInFileManager")
             ])
         }

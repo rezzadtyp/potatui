@@ -30,6 +30,7 @@ pub fn commands() -> Vec<Command> {
         cmd("editor::Paste", "Edit: Paste", "ctrl-v"),
         cmd("editor::SelectAll", "Edit: Select All", "ctrl-a"),
         cmd("editor::SelectLine", "Edit: Select Line", "ctrl-l"),
+        cmd("editor::DeleteLine", "Edit: Delete Line", "alt-k"),
         cmd("editor::ToggleComments", "Edit: Toggle Comment", "ctrl-/"),
         cmd("editor::GoToDefinition", "Go to Definition", "f12"),
         cmd("editor::Hover", "Show Hover", "ctrl-k"),
