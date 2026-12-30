@@ -81,3 +81,10 @@ pub fn icon(set: str, path: str, dir: bool, open: bool) -> Icon {
         } }
     }
 }
+
+/// The icon for a panel of the sidebar: always from a Nerd Font, whatever set the files use.
+pub fn side_icon(s: Side) -> str {
+    std.text.from_scalar(match s { .Files => 0xF07B, .Search => 0xF002, .Extensions => 0xF12E })
+}
+
+pub fn side_name(s: Side) -> str { match s { .Files => "Files", .Search => "Search", .Extensions => "Extensions" } }

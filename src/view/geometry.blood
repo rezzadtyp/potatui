@@ -81,6 +81,8 @@ pub struct LayoutInput {
     pub cols: u64
     pub rows: u64
     pub side: Option<u64>
+    /// Set to put the sidebar at the right end of the screen.
+    pub side_right: bool = false
     pub drawer: Option<u64>
     /// Set to put the drawer beside the code, with this share of the width.
     pub beside: Option<u64> = .None
@@ -101,8 +103,8 @@ pub fn arrange(i: LayoutInput) -> Layout {
     let body = less(i.rows, 2)
     let side_w = std.num.min(i.side ?? 0, less(i.cols, 20))
     let edge: u64 = if side_w > 0 { 1 } else { 0 }
-    let x = side_w + edge
-    let room = less(i.cols, x)
+    let room = less(i.cols, side_w + edge)
+    let x = if i.side_right { 0 } else { side_w + edge }
     let none = Rect {}
     let beside: Option<u64> = if i.drawer is .Some(_) && room >= BESIDE_MIN && body > 3 { i.beside } else { .None }
     let drawer_h = if beside is .Some(_) { 0 } else { std.num.min(i.drawer ?? 0, less(body, 3)) }
@@ -119,8 +121,8 @@ pub fn arrange(i: LayoutInput) -> Layout {
     } else { (Rect { x, y: 1, w, h: main_h }, none, none) }
     Layout {
         tabs: Rect { x: 0, y: 0, w: i.cols, h: std.num.min(i.rows, 1) }
-        side: Rect { x: 0, y: 1, w: side_w, h: main_h }
-        side_edge: Rect { x: side_w, y: 1, w: edge, h: main_h }
+        side: Rect { x: if i.side_right { room + edge } else { 0 }, y: 1, w: side_w, h: main_h }
+        side_edge: Rect { x: if i.side_right { room } else { side_w }, y: 1, w: edge, h: main_h }
         panes: [a, b]
         split_edge: e
         drawer: if drawer_w > 0 { Rect { x: x + w + 1, y: 1, w: drawer_w, h: main_h } } else { Rect { x: 0, y: 1 + main_h, w: i.cols, h: drawer_h } }

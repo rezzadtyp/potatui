@@ -36,7 +36,7 @@ test "shortcuts: alt-/ opens a list that filters, runs a command and closes" {
         let s = r.screen()
         assert s.contains("Keyboard Shortcuts")
         assert s.contains("Go Back")
-        assert s.contains("alt-left")
+        assert s.contains("alt--")
         assert s.contains("Find in All Files ")
         r.typing("toggle sidebar")
         assert !r.screen().contains("Go Back")

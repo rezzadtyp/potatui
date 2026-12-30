@@ -88,6 +88,7 @@ pub fn App.run(mut a: App, id: str, now: u64) needs { std.sys.Fs, Clipboard } {
         "project_panel::ToggleFocus" => a.show_side(.Files)
         "zed::Extensions" => a.show_side(.Extensions)
         "workspace::ToggleLeftDock" => { a.side_open = !a.side_open; if !a.side_open { a.focus = .Editor } }
+        "workspace::ToggleSidebarPosition" => a.toggle_side_right(now)
         "terminal_panel::ToggleFocus" => {
             if a.drawer_open && a.drawer_tab == .Terminal { a.drawer_open = false; a.focus = .Editor }
             else { a.show_drawer(.Terminal); a.focus = .Drawer }

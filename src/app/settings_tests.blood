@@ -15,7 +15,7 @@ test "settings: the starting file says exactly the defaults" {
     assert s.tab_size == d.tab_size && s.insert_spaces == d.insert_spaces && s.line_numbers == d.line_numbers
     assert s.scroll_lines == d.scroll_lines && s.close_brackets == d.close_brackets && s.servers == d.servers
     assert s.trim_on_save == d.trim_on_save && s.newline_on_save == d.newline_on_save
-    assert s.side_show == d.side_show && s.side_width == d.side_width && s.drawer_height == d.drawer_height
+    assert s.side_show == d.side_show && s.side_width == d.side_width && s.side_right == d.side_right && s.drawer_height == d.drawer_height
     assert s.exclude == d.exclude && s.max_results == d.max_results
 }
 
@@ -221,5 +221,28 @@ test "switchers: each icon set changes the explorer and keeps names in line" {
         for f in ["a.c", "Makefile", "x", ".gitignore", "a.é", "a.json"] {
             for set in ICON_SETS { let w = icon(set, f, false, false).glyph.str_width(); assert w <= 2 }
         }
+    }
+}
+
+test "settings: the sidebar's side is read, and kept when the menu moves it" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.with_settings("[sidebar]\nposition = \"right\" # mine\nwidth = 30\n")
+        assert r.app.layout().side.x == 70
+        r.right(5, 29)
+        r.click_on("Move Sidebar to the Left")
+        assert r.app.layout().side.x == 0
+        assert std.sys.Fs.read_text("/c/settings.toml")? == "[sidebar]\nposition = \"left\" # mine\nwidth = 30\n"
+        r.app.load_settings()
+        assert r.app.layout().side.x == 0
+        // A file without the section gets one, and the rest stays.
+        r.with_settings("[editor]\ntab_size = 2\n")
+        r.app.side_open = false
+        r.app.run("workspace::ToggleSidebarPosition", r.now)
+        assert r.app.side_open && r.app.layout().side.x > 0
+        let s = parse_settings(std.sys.Fs.read_text("/c/settings.toml")?)?
+        assert s.side_right && s.tab_size == 2 && s.bad == []
+        r.with_settings("[sidebar]\nposition = \"top\"\n")
+        assert r.app.toast.contains("sidebar.position must be")
     }
 }

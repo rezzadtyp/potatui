@@ -23,6 +23,8 @@ fn App.draw_status(mut a: App, mut g: terminal.Grid, r: Rect) {
         let _ = a.button(mut g, e2, r.y, w, ext, .ExtToggle, if a.ext.suspended { a.theme.warning } else { fg }, bar)
     }
     if a.toast.len() > 0 { let _ = text(mut g, x, r.y, less(limit, x), a.toast, ink(a.theme.warning, bar)); return }
+    // The sidebar's icons have no names of their own.
+    if a.over is .SideTab(s) { let _ = text(mut g, x, r.y, less(limit, x), side_name(s), ink(fg, bar)); return }
     let .Some(t) = a.current() else { return }
     if a.tabs[t].picture is .Some(p) {
         let _ = text(mut g, x, r.y, less(limit, x), "${p.w} × ${p.h}  ${p.kind}  ${memory((p.bytes + 1023) / 1024)}", ink(muted, bar))

@@ -109,6 +109,7 @@ pub fn App.layout(a: App) -> Layout {
     arrange(LayoutInput {
         cols: a.cols, rows: a.rows
         side: if a.side_open { .Some(a.side_w) } else { .None }
+        side_right: a.settings.side_right
         drawer: if a.drawer_open { .Some(a.drawer_h) } else { .None }
         beside: if a.drawer_right { .Some(a.drawer_pct) } else { .None }
         split_pct: if a.split { .Some(a.split_pct) } else { .None }
@@ -145,15 +146,23 @@ pub fn App.last_path(a: App) -> str { if a.here is .Some(p) { p.path.clone() } e
 fn App.go_area(mut a: App, side: str) {
     let beside = a.layout().drawer_edge.w > 0
     let reach = a.drawer_open && a.drawer_tab == .Terminal && a.focus != .Drawer
-    let last: u64 = if a.split { 1 } else { 0 }
-    let editor = a.focus == .Editor
-    let (focus, pane): (Focus, u64) = match side {
-        "left" => if a.focus == .Drawer && beside { (Focus.Editor, last) } else if editor && a.split && a.pane == 1 { (Focus.Editor, 0) } else if editor && a.side_open { (Focus.Side, a.pane) } else { (a.focus, a.pane) }
-        "right" => if a.focus == .Side { (Focus.Editor, 0) } else if editor && a.split { if a.pane == 1 && beside && reach { (Focus.Drawer, 1) } else { (Focus.Editor, 1) } } else if editor && beside && reach { (Focus.Drawer, a.pane) } else { (a.focus, a.pane) }
-        "up" => if a.focus == .Drawer && !beside { (Focus.Editor, a.pane) } else { (a.focus, a.pane) }
-        _ => if reach && !beside { (Focus.Drawer, a.pane) } else { (a.focus, a.pane) }
+    let (focus, pane) = (a.focus, a.pane)
+    match side {
+        "left" | "right" => {
+            // What stands side by side, from the left.
+            let row: Vec<(Focus, u64)> = []
+            if a.side_open && !a.settings.side_right { row.push((.Side, pane)) }
+            row.push((.Editor, 0))
+            if a.split { row.push((.Editor, 1)) }
+            if beside && (reach || focus == .Drawer) { row.push((.Drawer, pane)) }
+            if a.side_open && a.settings.side_right { row.push((.Side, pane)) }
+            if row.find_index({ r => r.0 == focus && r.1 == pane }) is .Some(i) {
+                if side == "left" && i > 0 { a.focus = row[i - 1].0; a.pane = row[i - 1].1 }
+                if side == "right" && i + 1 < row.len() { a.focus = row[i + 1].0; a.pane = row[i + 1].1 }
+            }
+        }
+        "up" => if focus == .Drawer && !beside { a.focus = .Editor }
+        _ => if reach && !beside { a.focus = .Drawer }
     }
-    if focus == a.focus && pane == a.pane { a.say("Nothing to focus there") }
-    a.focus = focus
-    a.pane = pane
+    if a.focus == focus && a.pane == pane { a.say("Nothing to focus there") }
 }

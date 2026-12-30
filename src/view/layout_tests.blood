@@ -63,11 +63,66 @@ test "ui: every size draws without a trap" {
 }
 
 test "layout: areas cover the screen with the terminal beside two panes" {
-    for cols in 0..130 { for rows in 0..12 {
-        let l = arrange(LayoutInput { cols, rows, side: .Some(24), drawer: .Some(8), beside: .Some(45), split_pct: .Some(50) })
+    for right in [false, true] { for cols in 0..130 { for rows in 0..12 {
+        let l = arrange(LayoutInput { cols, rows, side: .Some(24), side_right: right, drawer: .Some(8), beside: .Some(45), split_pct: .Some(50) })
         if cols < 90 || rows < 6 { continue }
         let count: u64 = 0
         for r in [l.tabs, l.side, l.side_edge, l.panes[0], l.split_edge, l.panes[1], l.drawer_edge, l.drawer, l.status] { count += r.w * r.h }
         assert count == cols * rows
-    } }
+        assert if right { l.side.x + l.side.w == cols && l.drawer_edge.x < l.side_edge.x } else { l.side.x == 0 }
+    } } }
+}
+
+test "sidebar: on the right it draws, resizes and takes focus there" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        let both = terminal.MOD_ALT | terminal.MOD_SHIFT
+        r.main()
+        r.app.run("workspace::ToggleSidebarPosition", r.now)
+        let l = r.app.layout()
+        assert l.panes[0].x == 0 && l.side_edge.x == 73 && l.side.x == 74 && l.side.w == 26
+        assert r.find("README.md").0 > l.side.x
+        r.drag((73, 10), (59, 10))
+        assert r.app.layout().side.w == 40 && r.app.layout().side_edge.x == 59
+        r.drag((59, 10), (73, 10))
+        r.app.focus = .Editor
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Editor
+        r.key(terminal.KEY_RIGHT, both)
+        assert r.app.focus == .Side
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Editor
+        // The terminal goes between the code and the sidebar.
+        r.key('\\', terminal.MOD_ALT)
+        r.key(terminal.KEY_RIGHT, both)
+        assert r.app.focus == .Side
+        r.key(terminal.KEY_LEFT, both)
+        assert r.app.focus == .Drawer
+        let e = r.app.layout().drawer_edge
+        r.drag((e.x, 5), (e.x - 6, 5))
+        let moved = r.app.layout().drawer_edge.x + 6
+        assert moved >= e.x && moved <= e.x + 1
+        r.app.run("workspace::ToggleSidebarPosition", r.now)
+        assert r.app.layout().side.x == 0
+    }
+}
+
+test "sidebar: its icons open their panels and say their names, whatever set the files use" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        for set in ICON_SETS { for w in [12u64, 26] {
+            r.app.icons = set.clone()
+            r.app.side_w = w
+            for (s, name) in [(Side.Search, "Search"), (Side.Extensions, "Extensions"), (Side.Files, "Files")] {
+                let (x, y) = r.find(side_icon(s))
+                assert y == 1 && x < w
+                r.mouse(terminal.MOUSE_MOVE, 0, x, y, 0)
+                r.paint()
+                assert r.line(29).contains(name)
+                r.click(x, y)
+                assert r.app.side == s
+            }
+        } }
+        assert !r.screen().contains("SEARCH")
+    }
 }

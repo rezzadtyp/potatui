@@ -151,7 +151,7 @@ priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) needs { std
     let plain = chord.replace("shift-", "")
     let m: Option<Motion> = match plain {
         "left" => .Some(.Left), "right" => .Some(.Right), "up" => .Some(.Up), "down" => .Some(.Down)
-        "ctrl-left" => .Some(.WordLeft), "ctrl-right" => .Some(.WordRight)
+        "ctrl-left" | "alt-left" => .Some(.WordLeft), "ctrl-right" | "alt-right" => .Some(.WordRight)
         "home" => .Some(.Home), "end" => .Some(.End), "pageup" => .Some(.PageUp), "pagedown" => .Some(.PageDown)
         "ctrl-home" => .Some(.Top), "ctrl-end" => .Some(.Bottom)
         _ => .None

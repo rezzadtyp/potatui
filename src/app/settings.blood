@@ -24,6 +24,7 @@ pub struct Settings {
     pub newline_on_save: bool = false
     pub side_show: bool = true
     pub side_width: u64 = 26
+    pub side_right: bool = false
     pub shell: str = ""
     pub drawer_height: u64 = 10
     pub drawer_right: bool = false
@@ -132,6 +133,11 @@ pub fn parse_settings(text: str) -> Settings fails { BadSettings } {
                 "editor.final_newline_on_save" => s.newline_on_save = want_bool(v, name, s.newline_on_save, mut bad)
                 "sidebar.show" => s.side_show = want_bool(v, name, s.side_show, mut bad)
                 "sidebar.width" => s.side_width = want_number(v, name, 12, 200, s.side_width, mut bad)
+                "sidebar.position" => match want_text(v, name, "left", mut bad) {
+                    "left" => s.side_right = false
+                    "right" => s.side_right = true
+                    _ => bad.push("$name must be \"left\" or \"right\"")
+                }
                 "terminal.shell" => s.shell = want_text(v, name, s.shell, mut bad)
                 "terminal.height" => s.drawer_height = want_number(v, name, 3, 100, s.drawer_height, mut bad)
                 "terminal.position" => match want_text(v, name, "bottom", mut bad) {
@@ -177,6 +183,7 @@ pub fn settings_template() -> str {
         [sidebar]
         show = true
         width = 26
+        position = "left"               # the "left" or "right" end of the screen
 
         [terminal]
         shell = ""                      # empty uses your own shell, $$SHELL
@@ -390,6 +397,14 @@ pub fn App.toggle_clear(mut a: App, now: u64) needs { std.sys.Fs } {
     a.restore_look()
     a.say(if on { "Transparent background on. How see-through it is comes from your terminal's settings." } else { "Transparent background off" })
     a.keep_raw("transparent", "$on", now)
+}
+
+/// Moves the sidebar to the other end of the screen, and shows it if it was hidden.
+pub fn App.toggle_side_right(mut a: App, now: u64) needs { std.sys.Fs } {
+    let right = !a.settings.side_right
+    a.settings.side_right = right
+    a.side_open = true
+    a.keep("sidebar.position", if right { "right" } else { "left" }, now)
 }
 
 /// Shows the theme or icons under the picker's cursor, and the chosen ones again when it closes.

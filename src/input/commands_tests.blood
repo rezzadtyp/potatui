@@ -43,9 +43,11 @@ test "shortcuts: the list has every bound command and follows the keymap" {
     let save = k.shortcuts("file save")
     assert save.len() == 1
     assert save[0].detail == "alt-s"
-    assert k.shortcuts("go back")[0].detail == "ctrl-left / alt-left"
+    assert k.shortcuts("go back")[0].detail == "ctrl-left / alt--"
     // Bound to something else now, so no longer listed as what they were.
-    assert k.shortcuts("word left").len() == 0
+    let word = k.shortcuts("word left")
+    assert word.len() == 1
+    assert word[0].detail == "alt-left / alt-right"
     assert k.shortcuts("tab 1 to 9").len() == 0
 }
 

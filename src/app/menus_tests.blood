@@ -69,7 +69,7 @@ test "menus: lines between groups are passed over and do nothing" {
 test "menus: search results, the terminal and extensions act on what was clicked" {
     provide { std.sys.MemFs, Clipboard.Null } {
         let r = rig()
-        r.click_on(" SEARCH ")
+        r.click_on(side_icon(.Search))
         r.typing("needle")
         let (x, y) = r.find("// a Needle")
         r.right(x, y)

@@ -7,8 +7,11 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
     a.zone(r.x, r.y, r.w, r.h, .Side)
     if r.h < 3 { return }
     let x = r.x
-    for (s, name) in [(Side.Files, " FILES "), (Side.Search, " SEARCH "), (Side.Extensions, " EXT ")] {
-        x = a.button(mut g, x, r.y, less(r.x + r.w, x), name, .SideTab(s), if a.side == s { accent } else { muted }, panel)
+    // Wider to click, unless the narrowest sidebar would lose the last one.
+    let pad = if r.w >= 18 { "  " } else { " " }
+    for s in [Side.Files, Side.Search, Side.Extensions] {
+        let on = a.side == s
+        x = a.button(mut g, x, r.y, less(r.x + r.w, x), "$pad${side_icon(s)}$pad", .SideTab(s), if on { accent } else { muted }, if on { a.theme.active_tab } else { panel })
     }
     let y = r.y + 1
     if a.side != .Files {

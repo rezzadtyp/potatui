@@ -3,7 +3,7 @@ namespace potatui
 test "phase 3: search finds text in every file and jumps to it" {
     provide { std.sys.MemFs, Clipboard.Null } {
         let r = rig()
-        r.click_on(" SEARCH ")
+        r.click_on(side_icon(.Search))
         r.typing("needle")
         assert r.app.found.len() == 2 && r.screen().contains("2 results")
         r.click_on("// a Needle")

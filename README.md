@@ -77,6 +77,14 @@ potatui main.rs      # open one file
 
 ![The right-click menu in the editor](docs/right-click.png)
 
+### Sidebar icons
+
+The three icons at the top of the sidebar open Files, Search and Extensions. Point at one to see its name in the status bar. They need a [Nerd Font](https://www.nerdfonts.com) in your terminal, whichever file icons you choose.
+
+### Move the sidebar
+
+Right-click the status bar and choose **Move Sidebar to the Right**, or press `F1` and type `move sidebar`. potatui remembers your choice.
+
 ### Look at images
 
 Open an image like any other file. potatui shows PNG, JPEG, GIF (the first frame), WebP, BMP, TIFF, TGA, QOI and PPM, scaled down to fit the pane. In kitty and Ghostty you see the real picture. Other terminals, and tmux, get a coarse version made of coloured blocks.
@@ -129,7 +137,8 @@ Press `Alt+/` in potatui for the full list, which you can search. These are the 
 | `F12` / `F2` | Go to definition / rename symbol |
 | `Ctrl+Space` | Suggestions |
 | `F8` / `Shift+F8` | Next / previous problem |
-| `Alt+Left` / `Alt+Right` | Go back / forward |
+| `Alt+Left` / `Alt+Right` | Move by word (`Ctrl` works too) |
+| `Alt+-` / `Alt+=` | Go back / forward |
 | `Ctrl+B` | Show or hide the sidebar |
 | `` Ctrl+` `` | Show or hide the terminal |
 | `Ctrl+\` | Split the editor |
@@ -151,6 +160,9 @@ transparent = true       # leave this out to let the theme decide
 
 [editor]
 tab_size = 4
+
+[sidebar]
+position = "right"       # or "left"
 
 [terminal]
 position = "right"       # or "bottom"
