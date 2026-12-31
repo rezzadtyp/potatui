@@ -77,7 +77,7 @@ pub fn App.run(mut a: App, id: str, now: u64) needs { std.sys.Fs, Clipboard } {
             if word.len() == 0 { word = a.query.clone() }
             a.show_palette(.Search, word)
             a.fresh = word.len() > 0
-            if at is .Some(i) { if i < a.found.len() { a.found_at = at; a.pick_item(i) } }
+            a.hunt.want = at
         }
         "buffer_search::Deploy" => if t is .Some(i) {
             let word = a.selected_word()

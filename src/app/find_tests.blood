@@ -149,3 +149,24 @@ test "find: the window for all files is centred, opens a result and comes back t
         assert r.app.palette is .None
     }
 }
+
+test "find: typing does not wait for the search, and a new key starts it again" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.key_only('f', terminal.MOD_CTRL | terminal.MOD_ALT)
+        for c in "fn".chars() { r.key_only(c, 0) }
+        assert r.app.files is .None && r.app.found.len() == 0
+        assert r.screen().contains("Searching...")
+        // There is nothing to open yet, so the window stays.
+        r.key_only(terminal.KEY_ENTER, 0)
+        assert r.app.palette is .Some(_)
+        while r.app.found.len() == 0 { r.app.search_step() }
+        assert r.app.hunt.on
+        for _ in 0..2 { r.key_only(terminal.KEY_BACKSPACE, 0) }
+        for c in "needle".chars() { r.key_only(c, 0) }
+        assert r.app.found.len() == 0
+        r.app.finish_search()
+        assert r.app.found.len() == 2
+        assert r.screen().contains("1 of 2") && !r.screen().contains("fn main")
+    }
+}

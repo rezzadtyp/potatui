@@ -332,7 +332,7 @@ pub fn App.apply(mut a: App, new: Settings) {
     if new.side_width != old.side_width { a.side_w = new.side_width }
     if new.drawer_right != old.drawer_right { a.drawer_right = new.drawer_right }
     if new.drawer_height != old.drawer_height { a.drawer_h = new.drawer_height }
-    if std.text.join(new.exclude, "|") != std.text.join(old.exclude, "|") { a.files = .None }
+    if std.text.join(new.exclude, "|") != std.text.join(old.exclude, "|") { a.forget_files() }
     if new.servers_text() != old.servers_text() {
         a.jobs.push(.LspStop)
         a.lsp_status = "Off"

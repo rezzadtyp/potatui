@@ -60,6 +60,12 @@ fn Rig.drag(mut r: Rig, from: (u64, u64), to: (u64, u64)) needs { std.sys.Fs, Cl
 }
 
 fn Rig.key(mut r: Rig, code: u32, mods: u8) needs { std.sys.Fs, Clipboard } {
+    r.key_only(code, mods)
+    r.app.finish_search()
+}
+
+/// A key, with the search it starts left undone.
+fn Rig.key_only(mut r: Rig, code: u32, mods: u8) needs { std.sys.Fs, Clipboard } {
     r.app.handle(.Key { code, mods, key: 0 }, r.now)
     r.now += 10
 }

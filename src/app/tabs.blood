@@ -43,7 +43,7 @@ pub fn App.save(mut a: App, now: u64) needs { std.sys.Fs } {
         std.sys.Fs.write(path, bytes)?
         a.tabs[t].mark_saved()
         a.say("Saved ${file_name(path)}")
-        a.files = .None
+        a.forget_files()
         a.refresh_tree()
         a.ask_git()
         if path == a.settings_path { a.say("Settings applied"); a.load_settings() }
@@ -79,7 +79,7 @@ pub fn App.move_tab(mut a: App, from: u64, to: u64) {
 /// Takes in changes that other programs made: to the folders shown, and to these files.
 pub fn App.disk_changed(mut a: App, tree: bool, paths: Vec<str>, now: u64) needs { std.sys.Fs } {
     a.ask_git()
-    if tree { a.files = .None; a.refresh_tree() }
+    if tree { a.forget_files(); a.refresh_tree() }
     for p in paths { if a.is_own_move(p, now) { continue }; if a.tabs.find_index({ b => b.path == p }) is .Some(t) { a.reload(t, now) } }
 }
 
@@ -162,7 +162,7 @@ pub fn App.show_tab(mut a: App, n: u64) {
     a.focus = .Editor
 }
 
-pub fn App.paste(mut a: App, text: str, now: u64) needs { std.sys.Fs } {
+pub fn App.paste(mut a: App, text: str, now: u64) {
     if a.palette is .Some(p) {
         let kept = if a.fresh { "" } else { p.query.clone() }
         a.fresh = false

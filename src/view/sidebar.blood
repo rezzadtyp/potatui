@@ -44,7 +44,7 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
         .Search => {
             if a.found.len() > 0 {
                 let _ = text(mut g, r.x + 2, y, less(r.w, 2), "${a.found.len()} results", ink(muted, panel))
-            } else if a.query.len() > 0 { let _ = text(mut g, r.x + 2, y, less(r.w, 2), "No results", ink(muted, panel)) }
+            } else if a.query.len() > 0 { let _ = text(mut g, r.x + 2, y, less(r.w, 2), if a.hunt.on { "Searching..." } else { "No results" }, ink(muted, panel)) }
             for k in 0..less(h, 1) / 2 {
                 let i = a.side_top + k
                 if i >= a.found.len() { break }

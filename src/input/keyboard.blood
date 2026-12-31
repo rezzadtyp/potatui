@@ -139,7 +139,7 @@ priv fn App.side_key(mut a: App, chord: str, typed: str) needs { std.sys.Fs } {
     if a.tree_at >= a.side_top + h { a.side_top = less(a.tree_at + 1, h) }
 }
 
-priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) needs { std.sys.Fs } {
+priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) {
     let .Some(t) = a.current() else { return }
     let page = std.num.max(a.layout().panes[a.pane].h, 2) - 1
     if typed.len() > 0 {

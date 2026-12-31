@@ -50,7 +50,7 @@ priv fn App.modal(mut a: App, mut g: terminal.Grid, title: str, query: str, empt
 /// Draws the search of every file: each line found, with the match marked, and where it is.
 fn App.draw_search(mut a: App, mut g: terminal.Grid, p: Palette) {
     let n = p.items.len()
-    let note = if p.query.len() == 0 { "" } else if n == 0 { "No results" } else { "${p.picked + 1} of $n${if n >= a.settings.max_results { "+" } else { "" }}" }
+    let note = if p.query.len() == 0 { "" } else if n == 0 { if a.hunt.on { "Searching..." } else { "No results" } } else { "${p.picked + 1} of $n${if a.hunt.on { "..." } else if n >= a.settings.max_results { "+" } else { "" }}" }
     let r = a.modal(mut g, "Find in All Files", p.query, "Type to search every file", note)
     let from = less(p.picked + 1, r.h)
     for k in 0..std.num.min(r.h, n) {

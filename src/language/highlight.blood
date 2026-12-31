@@ -16,9 +16,9 @@ priv const MAX_NEAR: u64 = 1024
 /// What the built-in lexer knows of a file, worked out only as far as something was drawn.
 pub struct Highlighter {
     /// The state before every `MARK_EVERY`th line, from the first.
-    priv marks: Vec<syntax.Lexer> = []
+    priv marks: Vec<LineLexer> = []
     /// The state before each line from `near_from`, for the lines being drawn.
-    priv near: Vec<syntax.Lexer> = []
+    priv near: Vec<LineLexer> = []
     priv near_from: u64 = 0
     /// `near` started without knowing the lines above it.
     pub guessed: bool = false
@@ -100,8 +100,7 @@ priv fn Buffer.mark_next(mut b: Buffer) -> bool {
     let text = b.rope.text(b.rope.line_start(line), b.rope.line_end(line + MARK_EVERY - 1))
     let spans: Vec<syntax.Span> = []
     for s in text.split("\n") {
-        spans.truncate(0)
-        syntax.lex_line(mut lx, if s.ends_with("\r") { s[..s.len() - 1] } else { s }, mut spans)
+        lx.line(if s.ends_with("\r") { s[..s.len() - 1] } else { s }, mut spans)
     }
     b.paint.marks.push(lx)
     true
@@ -116,7 +115,7 @@ priv fn Buffer.start_near(mut b: Buffer, line: u64) {
     if b.paint.guessed {
         let k = std.num.max(less(want, GUESS_MARKS), have)
         b.paint.near_from = k * MARK_EVERY
-        b.paint.near = [if k == have { b.paint.marks[k] } else { syntax.start(b.paint.lang) }]
+        b.paint.near = [if k == have { b.paint.marks[k] } else { LineLexer.start(b.paint.lang) }]
         return
     }
     while b.paint.marks.len() <= want && b.mark_next() {}
@@ -144,7 +143,7 @@ pub fn Buffer.check_guess(mut b: Buffer, ns: u64) -> bool {
 pub fn Buffer.lexed(mut b: Buffer, line: u64) -> Vec<Paint> {
     let lang = language_of(b.path)
     if b.paint.marks.len() == 0 || b.paint.lang != lang {
-        b.paint.marks = [syntax.start(lang)]
+        b.paint.marks = [LineLexer.start(lang)]
         b.paint.near = []
         b.paint.lang = lang
     }
@@ -154,13 +153,11 @@ pub fn Buffer.lexed(mut b: Buffer, line: u64) -> Vec<Paint> {
     while b.paint.near_from + b.paint.near.len() <= line {
         let k = b.paint.near.len() - 1
         let lx = b.paint.near[k]
-        spans.truncate(0)
-        syntax.lex_line(mut lx, b.rope.line_text(b.paint.near_from + k), mut spans)
+        lx.line(b.rope.line_text(b.paint.near_from + k), mut spans)
         b.paint.near.push(lx)
     }
-    spans.truncate(0)
     let lx = b.paint.near[line - b.paint.near_from]
-    syntax.lex_line(mut lx, b.rope.line_text(line), mut spans)
+    lx.line(b.rope.line_text(line), mut spans)
     let out: Vec<Paint> = []
     for s in spans {
         let c = tone_capture(s.tone)

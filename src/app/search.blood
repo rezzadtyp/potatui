@@ -3,52 +3,129 @@ namespace potatui
 
 pub struct Found { pub path: str, pub line: u64, pub col: u64, pub text: str }
 
-/// Every file under the root, found once, when first asked for.
-pub fn App.index(mut a: App) needs { std.sys.Fs } {
-    if a.files is .Some(_) { return }
-    let out: Vec<str> = []
-    let dirs: Vec<str> = [a.root.clone()]
-    let k: u64 = 0
-    while k < dirs.len() && out.len() < MAX_FILES {
-        for r in tree_level(dirs[k], 0) {
-            if !r.dir { out.push(r.path.clone()) }
-            else if !a.settings.exclude.contains(r.name) { dirs.push(r.path.clone()) }
-        }
-        k += 1
-    }
-    a.files = .Some(out)
+/// The walk that lists the files, kept between steps. It has not started while `dirs` is empty.
+struct Walk { dirs: Vec<str> = [], at: u64 = 0, out: Vec<str> = [] }
+
+/// A search under way. It runs a step at a time, so keys typed meanwhile are not held up.
+struct Hunt {
+    on: bool = false
+    query: str = ""
+    /// The files to look in, once `listed`.
+    files: Vec<str> = []
+    listed: bool = false
+    at: u64 = 0
+    /// The result to pick in the window when the search gets to it.
+    want: Option<u64> = .None
 }
+
+/// Lists the files again when they are next needed.
+fn App.forget_files(mut a: App) { a.files = .None; a.walk = Walk {} }
+
+/// Lists one more folder; `files` is set when none is left.
+priv fn App.walk_step(mut a: App) needs { std.sys.Fs } {
+    if a.walk.dirs.len() == 0 { a.walk.dirs.push(a.root.clone()) }
+    if a.walk.at < a.walk.dirs.len() && a.walk.out.len() < MAX_FILES {
+        let dir = a.walk.dirs[a.walk.at].clone()
+        a.walk.at += 1
+        for r in tree_level(dir, 0) {
+            if !r.dir { a.walk.out.push(r.path.clone()) }
+            else if !a.settings.exclude.contains(r.name) { a.walk.dirs.push(r.path.clone()) }
+        }
+        return
+    }
+    a.files = .Some(std.mem.take(mut a.walk.out))
+    a.walk = Walk {}
+}
+
+/// Every file under the root, found once, when first asked for.
+pub fn App.index(mut a: App) needs { std.sys.Fs } { while a.files is .None { a.walk_step() } }
 
 pub const MAX_FILES: u64 = 20000
 
+/// Searches for the query and waits for all of it.
 pub fn App.search(mut a: App) needs { std.sys.Fs } {
+    a.start_search()
+    a.finish_search()
+}
+
+/// Starts a search for the query in place of the one under way. `search_for` does the work.
+fn App.start_search(mut a: App) {
     a.found = []
     a.found_at = .None
     a.side_top = 0
-    if a.query.len() == 0 { return }
-    a.index()
-    let files = a.files ?? []
-    let fold = std.text.ascii_lower_str(a.query) == a.query
-    for path in files {
-        if a.found.len() >= a.settings.max_results { break }
-        let text = a.text_of(path) ?? continue
-        let hay = if fold { std.text.ascii_lower_str(text) } else { text.clone() }
-        let from: u64 = 0
-        let line: u64 = 0
-        let start: u64 = 0
-        while a.found.len() < a.settings.max_results {
-            let at = hay.find_from(a.query, from) ?? break
-            for k in from..at { if hay.byte(k) == '\n' { line += 1; start = k + 1 } }
-            let end = text.find_from("\n", at) ?? text.len()
-            a.found.push(Found { path: path.clone(), line, col: at - start, text: text[start..end].trim() })
-            from = end
+    a.hunt = Hunt { on: a.query.len() > 0, query: a.query.clone() }
+}
+
+fn App.finish_search(mut a: App) needs { std.sys.Fs } {
+    while a.hunt.on { a.search_step() }
+    a.show_hunt()
+}
+
+/// Searches for about `ms` milliseconds. Returns whether there is something new to draw.
+fn App.search_for(mut a: App, ms: u64) -> bool needs { std.sys.Fs } {
+    if !a.hunt.on { return false }
+    let n = a.found.len()
+    let end = std.perf.now_ns() + ms * 1_000_000
+    while a.hunt.on && std.perf.now_ns() < end { a.search_step() }
+    if a.found.len() == n && a.hunt.on { return false }
+    a.show_hunt()
+    true
+}
+
+/// Lists one folder or looks in one file.
+fn App.search_step(mut a: App) needs { std.sys.Fs } {
+    if !a.hunt.on { return }
+    if !a.hunt.listed {
+        if a.files is .None { a.walk_step(); return }
+        a.hunt.files = a.files.clone() ?? []
+        a.hunt.listed = true
+    }
+    if a.hunt.at >= a.hunt.files.len() || a.found.len() >= a.settings.max_results {
+        a.hunt.on = false
+        a.hunt.files = []
+        return
+    }
+    let path = a.hunt.files[a.hunt.at].clone()
+    a.hunt.at += 1
+    let query = a.hunt.query.clone()
+    let text = a.text_of(path) ?? return
+    let hay = if std.text.ascii_lower_str(query) == query { std.text.ascii_lower_str(text) } else { text.clone() }
+    let from: u64 = 0
+    let line: u64 = 0
+    let start: u64 = 0
+    while a.found.len() < a.settings.max_results {
+        let at = hay.find_from(query, from) ?? break
+        for k in from..at { if hay.byte(k) == '\n' { line += 1; start = k + 1 } }
+        let end = text.find_from("\n", at) ?? text.len()
+        a.found.push(Found { path: path.clone(), line, col: at - start, text: text[start..end].trim() })
+        from = end
+    }
+}
+
+/// Adds the new results to the search window, which keeps its picked row.
+priv fn App.show_hunt(mut a: App) {
+    let .Some(p) = a.palette.clone() else { return }
+    if p.kind != .Search { return }
+    for i in p.items.len()..a.found.len() { p.items.push(a.found_item(i)) }
+    if a.hunt.want is .Some(i) {
+        if i < p.items.len() {
+            // Unless another row was picked in the meantime.
+            if p.picked == 0 { p.picked = i; a.found_at = .Some(i) }
+            a.hunt.want = .None
         }
     }
+    a.palette = .Some(move p)
+}
+
+priv fn App.found_item(a: App, i: u64) -> Item {
+    Item { label: a.found[i].text.clone(), detail: "${a.relative(a.found[i].path)}:${a.found[i].line + 1}", value: "" }
 }
 
 /// The open text of a file, else what is on disk; `None` for large and binary files.
 fn App.text_of(a: App, path: str) -> Option<str> needs { std.sys.Fs } {
     for b in a.tabs { if b.path == path { return .Some(b.text()) } }
+    let size = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => return .None }
+    if size > 1_000_000 { return .None }
     let bytes = std.sys.Fs.read(path) ?? return .None
     if bytes.len() > 1_000_000 { return .None }
     let text = bytes.to_str() ?? return .None
@@ -57,7 +134,7 @@ fn App.text_of(a: App, path: str) -> Option<str> needs { std.sys.Fs } {
 
 fn App.step_found(mut a: App, forward: bool) needs { std.sys.Fs } {
     let n = a.found.len()
-    if n == 0 { a.say("No search results"); return }
+    if n == 0 { a.say(if a.hunt.on { "Still searching" } else { "No search results" }); return }
     let i = if a.found_at is .Some(k) { (k + if forward { 1 } else { n - 1 }) % n } else if forward { 0 } else { n - 1 }
     a.show_found(i)
     a.say("Result ${i + 1} of $n")

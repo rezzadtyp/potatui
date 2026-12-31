@@ -1,0 +1,116 @@
+/// Colours for Go, which the `syntax` package does not know.
+namespace potatui
+
+/// What a line of Go starts inside of.
+@derive(Copy, Eq)
+enum GoState { Code, Comment, Raw }
+
+priv fn go_word(word: str) -> Option<syntax.Tone> {
+    match word {
+        "break" | "case" | "chan" | "const" | "continue" | "default" | "defer" | "else" | "fallthrough" | "for" | "func" | "go" | "goto"
+        | "if" | "import" | "interface" | "map" | "package" | "range" | "return" | "select" | "struct" | "switch" | "type" | "var" => .Some(.Keyword)
+        "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128" | "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32"
+        | "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32" | "uint64" | "uintptr" => .Some(.Type)
+        "true" | "false" | "nil" | "iota" => .Some(.Constant)
+        _ => .None
+    }
+}
+
+priv fn go_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn go_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128 }
+
+/// Where a string or rune that opens at `from` ends. It never goes past the line.
+priv fn go_quote_end(line: str, from: u64) -> u64 {
+    let i = from + 1
+    while i < line.len() {
+        if line.byte(i) == '\\' { i += 2; continue }
+        if line.byte(i) == line.byte(from) { return i + 1 }
+        i += 1
+    }
+    line.len()
+}
+
+priv fn go_number_end(line: str, from: u64) -> u64 {
+    let hex = from + 1 < line.len() && line.byte(from) == '0' && (line.byte(from + 1) == 'x' || line.byte(from + 1) == 'X')
+    let i = from
+    while i < line.len() {
+        let c = line.byte(i)
+        let sign = (c == '+' || c == '-') && i > from
+        if sign {
+            let e = line.byte(i - 1)
+            if !(e == 'p' || e == 'P' || (!hex && (e == 'e' || e == 'E'))) { break }
+        } else if !(go_digit(c) || go_letter(c) || c == '.') { break }
+        i += 1
+    }
+    i
+}
+
+/// Lexes one line and leaves `state` as the next line starts. Blanks get no span.
+priv fn go_line(mut state: GoState, line: str, mut out: Vec<syntax.Span>) {
+    let i: u64 = 0
+    // The word or mark before this one, which tells a type's name and a field from other names.
+    let before = ""
+    while i < line.len() {
+        let from = i
+        let c = line.byte(i)
+        let two = if i + 1 < line.len() { line.byte(i + 1) } else { 0 }
+        let tone: syntax.Tone = .Punctuation
+        if state != .Code || c == '`' || (c == '/' && two == '*') {
+            let start = i
+            if state == .Code {
+                state = if c == '`' { .Raw } else { .Comment }
+                start = i + if c == '`' { 1 } else { 2 }
+            }
+            let close = if state == .Raw { "`" } else { "*/" }
+            tone = if state == .Raw { .StringLit } else { .Comment }
+            let at = line.find_from(close, start) ?? line.len()
+            i = std.num.min(at + close.len(), line.len())
+            if at < line.len() { state = .Code }
+        } else if c == ' ' || c == '\t' || c == '\r' {
+            i += 1
+            continue
+        } else if c == '/' && two == '/' {
+            i = line.len()
+            tone = .Comment
+        } else if c == '"' || c == '\'' {
+            i = go_quote_end(line, i)
+            tone = .StringLit
+        } else if go_digit(c) || (c == '.' && go_digit(two)) {
+            i = go_number_end(line, i)
+            tone = .Number
+        } else if go_letter(c) {
+            while i < line.len() && (go_letter(line.byte(i)) || go_digit(line.byte(i))) { i += 1 }
+            let word = line[from..i]
+            let call = i < line.len() && line.byte(i) == '('
+            tone = if before == "." { if call { .Function } else { .Property } }
+                else if go_word(word) is .Some(t) { t }
+                else if before == "type" { .Type }
+                else if call { .Function }
+                else { .Variable }
+        } else {
+            i += 1
+            let mark = c == '(' || c == ')' || c == '[' || c == ']' || c == '{' || c == '}' || c == ',' || c == ';' || c == '.'
+            tone = if mark { .Punctuation } else { .Operator }
+        }
+        before = line[from..i].clone()
+        out.push(syntax.Span { start: from, end: i, tone })
+    }
+}
+
+/// The lexer for a file: the `syntax` package's, or the one above for Go.
+@derive(Copy, Eq)
+struct LineLexer { base: syntax.Lexer, go: Option<GoState> = .None }
+
+fn LineLexer.start(lang: str) -> LineLexer {
+    LineLexer { base: syntax.start(lang), go: if lang == "go" { .Some(.Code) } else { .None } }
+}
+
+/// Replaces `out` with the spans of the next line.
+fn LineLexer.line(mut l: LineLexer, line: str, mut out: Vec<syntax.Span>) {
+    out.truncate(0)
+    if l.go is .Some(s) {
+        let state = s
+        go_line(mut state, line, mut out)
+        l.go = .Some(state)
+    } else { syntax.lex_line(mut l.base, line, mut out) }
+}

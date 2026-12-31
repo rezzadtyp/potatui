@@ -121,7 +121,7 @@ priv fn App.make_file(mut a: App, typed: str) -> bool needs { std.sys.Fs } {
         // Fails when the file came to be just now, so nothing is ever replaced.
         std.sys.Fs.close(std.sys.Fs.open(path, .CreateNew)?)?
     } catch { std.sys.IoError { .. } => { a.say("Cannot create ${a.shown_path(path)}"); return false } }
-    a.files = .None
+    a.forget_files()
     a.refresh_tree()
     a.show_row(path)
     let _ = a.open(path)
@@ -181,7 +181,7 @@ pub fn App.relocate(mut a: App, from: str, to: str, now: u64) -> bool needs { st
     a.places_follow(from, to)
     a.moved_to = to.clone()
     a.moved_ms = now
-    a.files = .None
+    a.forget_files()
     a.refresh_tree()
     a.show_row(to)
     a.say("${a.shown_path(from)} is now ${a.shown_path(to)}")
@@ -201,7 +201,7 @@ priv fn App.delete_path(mut a: App, path: str) needs { std.sys.Fs } {
         if path_after(a.tabs[i].path, path, path) is .None || (std.sys.Fs.exists(a.tabs[i].path) ?? true) { continue }
         if a.tabs[i].is_dirty() { kept += 1 } else { a.close_tab(i) }
     }
-    a.files = .None
+    a.forget_files()
     a.refresh_tree()
     a.say(if !ok { "Cannot delete all of ${a.relative(path)}" } else if kept > 0 { "Deleted ${a.relative(path)}. Its unsaved tab is still open." } else { "Deleted ${a.relative(path)}" })
 }

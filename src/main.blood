@@ -73,6 +73,8 @@ priv fn edit(root: str, file: Option<str>) needs {
         // Suspending frees every guest and grammar.
         if a.ext.suspended && d.guests.len() > 0 { d.stop(.Guest); d.guests = []; d.want = .None; d.seeking = ""; dirty = true }
         if a.ext.suspended != idle { idle = a.ext.suspended; if idle { let _ = std.mem.trim_heap(); rss_at = 0 } }
+        // A slice at a time, so that a key typed meanwhile is taken in and shown at once.
+        if a.search_for(8) { dirty = true }
         let modules = d.guests.len() + d.painter.count()
         let kb = d.painter.kb()
         for g in d.guests { kb += g.kb() }
@@ -108,6 +110,7 @@ priv fn edit(root: str, file: Option<str>) needs {
         if sending { ns = 2_000_000 }
         if d.painter.due(a, now_ms()) is .Some(ms) { let wait = (ms * 1_000_000).to_i64(); if ns < 0 || wait < ns { ns = wait } }
         if watch.due(now_ms()) is .Some(ms) { let wait = (ms * 1_000_000).to_i64(); if ns < 0 || wait < ns { ns = wait } }
+        if a.hunt.on { ns = 0 }
         let got = ch.wait_host(mut h, d.ep, ns)
         if got < 0 { break }
         watch.read(now_ms())

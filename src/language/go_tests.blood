@@ -1,0 +1,41 @@
+namespace potatui
+
+/// Each coloured piece of a line, as `text:capture`.
+priv fn pieces(mut b: Buffer, line: u64) -> str {
+    let text = b.rope.line_text(line)
+    std.text.join(["${text[p.from..p.to]}:${p.capture}" for p in b.lexed(line)], " ")
+}
+
+test "go: words get their colours" {
+    let b = Buffer.new("a.go", "func run(n int) error {\ntype Opts struct\nlog.Fatal(err, x.Name)\nreturn nil")
+    assert pieces(mut b, 0) == "func:keyword run:function (:punctuation n:variable int:type ):punctuation error:type {:punctuation"
+    assert pieces(mut b, 1) == "type:keyword Opts:type struct:keyword"
+    assert pieces(mut b, 2) == "log:variable .:punctuation Fatal:function (:punctuation err:variable ,:punctuation x:variable .:punctuation Name:property ):punctuation"
+    assert pieces(mut b, 3) == "return:keyword nil:constant"
+}
+
+test "go: strings, runes, numbers and line comments" {
+    let b = Buffer.new("a.go", "\"a\\\"b\" '\\'' 0x1F 1_000 1.5e-3 .5 // it's\n\"open\nvar\n1+2 0xe+1\n\"héé\" é")
+    assert pieces(mut b, 0) == "\"a\\\"b\":string '\\'':string 0x1F:number 1_000:number 1.5e-3:number .5:number // it's:comment"
+    assert pieces(mut b, 1) == "\"open:string"
+    assert pieces(mut b, 2) == "var:keyword"
+    assert pieces(mut b, 3) == "1:number +:operator 2:number 0xe:number +:operator 1:number"
+    assert pieces(mut b, 4) == "\"héé\":string é:variable"
+}
+
+test "go: raw strings and block comments go on over lines" {
+    let b = Buffer.new("a.go", "x = `if \\\nfor \" // no\n` + y /* var\n*/ var /*/ go\n*/ go")
+    assert pieces(mut b, 0) == "x:variable =:operator `if \\:string"
+    assert pieces(mut b, 1) == "for \" // no:string"
+    assert pieces(mut b, 2) == "`:string +:operator y:variable /* var:comment"
+    assert pieces(mut b, 3) == "*/:comment var:keyword /*/ go:comment"
+    assert pieces(mut b, 4) == "*/:comment go:keyword"
+}
+
+test "go: closing a comment above recolours the lines below" {
+    let b = Buffer.new("a.go", "/*\nvar x")
+    assert pieces(mut b, 1) == "var x:comment"
+    b.move_to(2, false)
+    b.type_text("*/", 0, false)
+    assert pieces(mut b, 1) == "var:keyword x:variable"
+}

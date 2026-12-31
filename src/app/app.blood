@@ -32,6 +32,8 @@ pub struct App {
     pub moved_to: str = ""
     pub moved_ms: u64 = 0
     pub files: Option<Vec<str>> = .None
+    walk: Walk = Walk {}
+    hunt: Hunt = Hunt {}
     pub query: str = ""
     pub found: Vec<Found> = []
     /// The result shown last.

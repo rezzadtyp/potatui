@@ -28,17 +28,16 @@ pub fn App.show_palette(mut a: App, kind: PaletteKind, query: str) needs { std.s
 
 /// Ranks the items for the query. `>` in the file finder runs commands and `:` goes to a line,
 /// as in VS Code; this also serves terminals that send ctrl-shift-p as ctrl-p.
-pub fn App.fill_palette(mut a: App) needs { std.sys.Fs } {
+pub fn App.fill_palette(mut a: App) {
     let .Some(p) = a.palette else { return }
     let q = p.query.clone()
     let kind = p.kind
     if kind is .Files && q.starts_with(">") { kind = .Commands; q = q[1..].trim() }
     if kind is .Files && q.starts_with(":") { kind = .Line; q = q[1..].trim() }
     if kind is .Find { a.find = q; a.find_first(); return }
-    if kind is .Search { a.query = q.clone(); a.search() }
+    if kind is .Search { a.query = q; a.start_search(); a.palette = .Some(Palette { kind, query: p.query.clone() }); return }
     let all: Vec<Item> = []
     match kind {
-        .Search => for f in a.found { all.push(Item { label: f.text.clone(), detail: "${a.relative(f.path)}:${f.line + 1}", value: "" }) }
         .Files => for f in a.files ?? [] { all.push(Item { label: a.relative(f), detail: "", value: f.clone() }) }
         .Commands => {
             for c in commands() { all.push(Item { label: c.title.clone(), detail: a.keymap.key_for(c.id), value: c.id.clone() }) }
@@ -55,7 +54,7 @@ pub fn App.fill_palette(mut a: App) needs { std.sys.Fs } {
         .DevExtension => all.push(Item { label: "Install from $q", detail: "Enter", value: q.clone() })
         .Completions => all = p.items.clone()
         .Keys => all = a.keymap.shortcuts(q)
-        .Find => ()
+        .Find | .Search => ()
         .NewFile | .NewFolder | .SaveAs | .RenameFile | .MoveFile | .DeleteFile => all = a.file_items(kind, q)
     }
     let out: Vec<Item> = []
@@ -71,6 +70,8 @@ pub fn App.fill_palette(mut a: App) needs { std.sys.Fs } {
 
 pub fn App.accept(mut a: App, now: u64) needs { std.sys.Fs, Clipboard } {
     let .Some(p) = a.palette else { return }
+    // Nothing to open yet.
+    if p.kind is .Search && p.items.len() == 0 && a.hunt.on { return }
     let at = p.picked
     let picked = p.items.get_cloned(at)
     let q = p.query.clone()
@@ -108,7 +109,7 @@ pub fn App.accept(mut a: App, now: u64) needs { std.sys.Fs, Clipboard } {
 }
 
 /// Changes the text field of the open side panel: `add` to type, else erase one character.
-pub fn App.edit_field(mut a: App, add: Option<str>) needs { std.sys.Fs } {
+pub fn App.edit_field(mut a: App, add: Option<str>) {
     let s = if a.side == .Extensions { a.ext.query.clone() } else { a.query.clone() }
     if a.fresh { s = ""; a.fresh = false }
     if add is .Some(t) { s.push(t) } else if s.len() > 0 { s = s[..std.text.prev_grapheme(s, s.len())].clone() }
@@ -116,9 +117,9 @@ pub fn App.edit_field(mut a: App, add: Option<str>) needs { std.sys.Fs } {
     a.field_changed(false)
 }
 
-pub fn App.field_changed(mut a: App, enter: bool) needs { std.sys.Fs } {
+pub fn App.field_changed(mut a: App, enter: bool) {
     match a.side {
-        .Search => if enter || a.query.len() >= 3 || a.query.len() == 0 { a.search() }
+        .Search => if enter || a.query.len() >= 3 || a.query.len() == 0 { a.start_search() }
         .Extensions => if enter {
             let q = a.ext.query.trim()
             a.jobs.push(if q.starts_with("https://github.com/") { .InstallGithub(q) } else { .SearchExtensions(q) })
