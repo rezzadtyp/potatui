@@ -2,6 +2,8 @@ namespace potatui
 
 pub const TAB_WIDTH: u64 = 4
 priv const COALESCE_MS: u64 = 700
+/// The most bytes of a line that are measured exactly.
+priv const MEASURED: u64 = 4096
 
 pub struct Edit { pub at: u64, pub removed: Vec<u8>, pub added: Vec<u8> }
 
@@ -24,6 +26,13 @@ pub struct Buffer {
     priv goal: Option<u64> = .None
     pub top: u64 = 0
     pub left: u64 = 0
+    /// The width of the widest line seen so far, and the bytes it covers. Measuring every line of a
+    /// large file would take too long.
+    pub wide: u64 = 0
+    priv wide_at: u64 = 0
+    priv wide_len: u64 = 0
+    /// The version, first line, rows and tab size measured last.
+    priv seen: [u64; 4] = [0, 0, 0, 0]
     pub tab: u64 = TAB_WIDTH
     pub spaces: bool = true
     pub numbers: bool = true
@@ -227,6 +236,8 @@ priv fn Buffer.patch(mut b: Buffer, at: u64, remove: u64, add: [u8]) {
     let line = b.rope.line_of(at)
     b.paint.forget_from(line)
     b.paint.edited(at, remove, add.len())
+    if at + remove < b.wide_at { b.wide_at = b.wide_at + add.len() - remove }
+    else if at <= b.wide_at + b.wide_len { b.wide = 0 }
     b.rope.delete(at, at + remove)
     b.rope.insert(at, add)
     b.version += 1
@@ -472,6 +483,29 @@ pub fn Buffer.reveal(mut b: Buffer, rows: u64, cols: u64) {
     if rows > 0 && line >= b.top + rows { b.top = line + 1 - rows }
     if col < b.left { b.left = col }
     if cols > 0 && col >= b.left + cols { b.left = col + 1 - cols }
+}
+
+/// A quick guess at the columns `line` takes, which is never too small.
+priv fn most_width(line: str, tab: u64) -> u64 {
+    let w = line.len()
+    for i in 0..line.len() { if line.byte(i) == '\t' { w += tab - 1 } }
+    w
+}
+
+/// Takes the lines in a view of `rows` into account for `wide`.
+pub fn Buffer.measure(mut b: Buffer, rows: u64) {
+    let now = [b.version, b.top, rows, b.tab]
+    if b.seen == now { return }
+    if b.seen[3] != b.tab { b.wide = 0 }
+    b.seen = now
+    for line in b.top..std.num.min(b.top + rows, b.rope.line_count()) {
+        let s = b.rope.line_text(line)
+        let w = most_width(s, b.tab)
+        if w <= b.wide { continue }
+        // For a very long line the guess has to do.
+        if s.len() <= MEASURED { w = col_of_byte(s, s.len(), b.tab) }
+        if w > b.wide { b.wide = w; b.wide_at = b.rope.line_start(line); b.wide_len = s.len() }
+    }
 }
 
 pub fn Buffer.scroll(mut b: Buffer, by: i64) {

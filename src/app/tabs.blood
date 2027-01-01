@@ -126,9 +126,48 @@ pub fn gutter_width(b: Buffer) -> u64 { if !b.numbers { 1 } else { std.num.max("
 
 pub fn App.reveal_cursor(mut a: App) {
     let .Some(t) = a.current() else { return }
-    let r = a.layout().panes[a.pane]
-    let w = less(r.w, gutter_width(a.tabs[t]) + 1)
-    a.tabs[t].reveal(r.h, w)
+    let w = less(a.layout().panes[a.pane].w, gutter_width(a.tabs[t]) + 1)
+    // Again, because a wide line that comes into view brings a scrollbar over the last row.
+    for _ in 0..2 {
+        let h = a.code_area(a.pane).h
+        a.tabs[t].reveal(h, w)
+        a.tabs[t].measure(h)
+    }
+    // Lines that got shorter leave no blank space to the right.
+    a.tabs[t].left = std.num.min(a.tabs[t].left, less(a.tabs[t].wide + 1, w))
+}
+
+/// The scrollbar under the code of a pane: its cells, its thumb, and the furthest it scrolls.
+@derive(Copy, Eq)
+pub struct Across { pub x: u64, pub y: u64, pub w: u64, pub at: u64, pub size: u64, pub most: u64 }
+
+/// The scrollbar under pane `p`, or `None` when all lines seen fit.
+pub fn App.across(a: App, p: u64) -> Option<Across> {
+    let t = a.shown[p]
+    let r = a.layout().panes[p]
+    if t >= a.tabs.len() || r.h < 4 { return .None }
+    let b: view Buffer = a.tabs[t]
+    let gutter = gutter_width(b)
+    if b.picture is .Some(_) || r.w < gutter + 3 { return .None }
+    let w = r.w - gutter - 1
+    // One more column, for the cursor after the end of the line.
+    let most = std.num.max(less(b.wide + 1, w), b.left)
+    if most == 0 { return .None }
+    let size = std.num.max(w * w / (w + most), 1)
+    .Some(Across { x: r.x + gutter, y: r.y + r.h - 1, w, at: b.left * (w - size) / most, size, most })
+}
+
+/// Pane `p` without the scrollbar under it.
+pub fn App.code_area(a: App, p: u64) -> Rect {
+    let r = a.layout().panes[p]
+    if a.across(p) is .Some(_) { Rect { h: r.h - 1, ..r } } else { r }
+}
+
+/// Scrolls pane `p` sideways, no further than its widest line.
+pub fn App.slide(mut a: App, p: u64, by: i64) {
+    let most = if a.across(p) is .Some(s) { s.most } else { 0 }
+    let t = a.shown[p]
+    a.tabs[t].left = std.num.clamp(a.tabs[t].left.to_i64() + by, 0, most.to_i64()).to_u64()
 }
 
 pub fn App.copy_text(mut a: App, cut: bool, now: u64) needs { Clipboard } {

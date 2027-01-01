@@ -1,4 +1,4 @@
-/// The code, its line numbers and scrollbar.
+/// The code, its line numbers and scrollbars.
 namespace potatui
 
 fn App.draw_pane(mut a: App, mut g: terminal.Grid, r: Rect, p: u64) {
@@ -17,6 +17,16 @@ fn App.draw_pane(mut a: App, mut g: terminal.Grid, r: Rect, p: u64) {
     if a.tabs[t].picture is .Some(_) { a.draw_picture(mut g, r, p, t); return }
     let gutter = gutter_width(a.tabs[t])
     if r.w < gutter + 2 { return }
+    a.tabs[t].measure(r.h)
+    if a.across(p) is .Some(s) {
+        a.zone(r.x, s.y, r.w, 1, .TrackAcross(p))
+        for k in s.at..s.at + s.size { let _ = text(mut g, s.x + k, s.y, 1, "━", ink(a.theme.muted, a.theme.bg)) }
+    }
+    a.draw_code(mut g, a.code_area(p), p, t)
+}
+
+priv fn App.draw_code(mut a: App, mut g: terminal.Grid, r: Rect, p: u64, t: u64) {
+    let gutter = gutter_width(a.tabs[t])
     let width = r.w - gutter - 1
     a.zone(r.x, r.y, gutter, r.h, .Number(p))
     a.zone(r.x + gutter, r.y, width, r.h, .Text(p))

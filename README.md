@@ -71,6 +71,7 @@ potatui main.rs      # open one file
 ```
 
 - **Open a file:** click it in the explorer, or press `Ctrl+P` and type part of its name.
+- **Scroll sideways:** hold `Alt` and turn the wheel, swipe sideways on a touchpad, or drag the bar under the code. In the sidebar, `Alt` and the wheel show the rest of long names.
 - **Find any command:** press `F1` and type what you want to do.
 - **See what you can do with something:** right-click it.
 - **Quit:** press `Ctrl+Q`.

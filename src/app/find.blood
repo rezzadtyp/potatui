@@ -48,7 +48,7 @@ priv fn App.find_from_byte(mut a: App, from: u64, forward: bool) -> bool {
     a.tabs[t].select(all[i], all[i] + a.find.len())
     let line = a.tabs[t].line()
     let pane = a.layout().panes[a.pane]
-    let h = pane.h
+    let h = a.code_area(a.pane).h
     let y = pane.y + less(line, a.tabs[t].top)
     let bar = find_box(pane)
     // A third of the way down is clear of the find bar.

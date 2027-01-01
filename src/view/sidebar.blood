@@ -26,6 +26,9 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
         y += 1
     }
     let h = r.y + r.h - y
+    a.side_wide = a.widest_row(h)
+    a.side_left = std.num.min(a.side_left, less(a.side_wide, r.w))
+    let left = a.side_left
     match a.side {
         .Files => { let target: Option<str> = if a.drag == .Drop { a.drop_folder(a.over) } else { .None }; for k in 0..h {
             let i = a.side_top + k
@@ -36,9 +39,8 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
             fill(mut g, Rect { x: r.x, y: y + k, w: r.w, h: 1 }, bg)
             let mark = icon(a.icons, row.path, row.dir, row.open)
             let tone = if row.dir { accent } else if mark.tone.len() == 0 { muted } else { a.theme.ink(mark.tone).rgb }
-            let at = r.x + 1 + row.depth * 2
-            let e = text(mut g, at, y + k, less(r.x + r.w, at), if mark.glyph.len() == 0 { "" } else { "${mark.glyph} " }, ink(tone, bg))
-            let _ = text(mut g, e, y + k, less(r.x + r.w, e), row.name, ink(a.git_color(row.path, if row.dir || open_here { fg } else { mix(fg, panel, 80) }), bg))
+            let e = slid(mut g, r, y + k, left, 1 + row.depth * 2, if mark.glyph.len() == 0 { "" } else { "${mark.glyph} " }, ink(tone, bg))
+            let _ = slid(mut g, r, y + k, left, e, row.name, ink(a.git_color(row.path, if row.dir || open_here { fg } else { mix(fg, panel, 80) }), bg))
             a.zone(r.x, y + k, r.w, 1, .Row(i))
         } }
         .Search => {
@@ -53,14 +55,33 @@ fn App.draw_side(mut a: App, mut g: terminal.Grid, r: Rect) {
                 let bg = if a.over == .Row(i) || shown { a.theme.hover } else { panel }
                 let row = y + 1 + k * 2
                 fill(mut g, Rect { x: r.x, y: row, w: r.w, h: 2 }, bg)
-                let e = text(mut g, r.x + 1, row, less(r.w, 1), a.relative(f.path), ink(accent, bg))
-                let _ = text(mut g, e, row, less(r.x + r.w, e), ":${f.line + 1}", ink(muted, bg))
-                let _ = text(mut g, r.x + 3, row + 1, less(r.w, 3), f.text, ink(fg, bg))
+                let e = slid(mut g, r, row, left, 1, a.relative(f.path), ink(accent, bg))
+                let _ = slid(mut g, r, row, left, e, ":${f.line + 1}", ink(muted, bg))
+                let _ = slid(mut g, r, row + 1, left, 3, f.text, ink(fg, bg))
                 a.zone(r.x, row, r.w, 2, .Row(i))
             }
         }
         .Extensions => a.draw_extensions(mut g, Rect { x: r.x, y, w: r.w, h })
     }
+}
+
+/// The columns that the widest file or search result takes, of those in a list of `h` rows.
+priv fn App.widest_row(a: App, h: u64) -> u64 {
+    let w: u64 = 0
+    match a.side {
+        .Files => for i in a.side_top..std.num.min(a.side_top + h, a.tree.len()) {
+            let row: view TreeRow = a.tree[i]
+            let glyph = icon(a.icons, row.path, row.dir, row.open).glyph
+            w = std.num.max(w, 1 + row.depth * 2 + if glyph.len() == 0 { 0 } else { glyph.str_width() + 1 } + row.name.str_width())
+        }
+        .Search => for i in a.side_top..std.num.min(a.side_top + less(h, 1) / 2, a.found.len()) {
+            let f: view Found = a.found[i]
+            w = std.num.max(w, std.num.max(1 + a.relative(f.path).str_width() + ":${f.line + 1}".len(), 3 + f.text.str_width()))
+        }
+        // Its buttons stay at the right end.
+        .Extensions => ()
+    }
+    w
 }
 
 /// A line of the extensions panel.

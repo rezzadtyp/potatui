@@ -2,12 +2,13 @@
 namespace potatui
 
 /// Keys the editor handles itself, which a keymap cannot move.
-priv const FIXED: [(str, str, str); 13] = [
+priv const FIXED: [(str, str, str); 14] = [
     ("Move", "Word left / right", "alt-left / alt-right"), ("Move", "Word left / right", "ctrl-left / ctrl-right")
     ("Move", "Line start / end", "home / end")
     ("Move", "Page up / down", "pageup / pagedown"), ("Move", "File start / end", "ctrl-home / ctrl-end")
     ("Move", "Select while moving", "shift + move key"), ("Edit", "Indent or expand snippet", "tab")
     ("Edit", "Clear selection, leave sidebar", "escape")
+    ("Move", "Scroll sideways", "alt + wheel")
     ("Move", "Terminal: scroll a page", "shift-pageup / shift-pagedown")
     ("Move", "Terminal: scroll to start / end", "shift-home / shift-end")
     ("File", "Rename in sidebar", "sidebar: f2"), ("File", "Move in sidebar", "sidebar: m"), ("File", "Delete in sidebar", "sidebar: delete")

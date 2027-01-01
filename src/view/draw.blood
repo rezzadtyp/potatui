@@ -14,6 +14,20 @@ priv fn text(mut g: terminal.Grid, x: u64, y: u64, w: u64, s: str, st: terminal.
     terminal.put_str_clipped(mut g, x, y, std.num.min(w, g.cols - x), s, st)
 }
 
+/// Draws `s` at column `col` of a row that is scrolled `left` columns sideways in `r`, and returns
+/// the column where it ended.
+priv fn slid(mut g: terminal.Grid, r: Rect, y: u64, left: u64, col: u64, s: str, st: terminal.Style) -> u64 {
+    let i: u64 = 0
+    let at = col
+    while i < s.len() && at < left {
+        let c = std.text.cluster_at(s, i)
+        at += c.width
+        i = c.end
+    }
+    if at >= left { let _ = text(mut g, r.x + at - left, y, less(r.w, at - left), s[i..], st) }
+    col + s.str_width()
+}
+
 fn App.zone(mut a: App, x: u64, y: u64, w: u64, h: u64, hit: Hit) { a.zones.push(Zone { rect: Rect { x, y, w, h }, hit }) }
 
 /// Draws the whole screen and records what can be clicked. The terminal sends only the cells

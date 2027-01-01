@@ -19,7 +19,7 @@ test "phase 1: the wheel scrolls the pane under the pointer" {
     provide { std.sys.MemFs, Clipboard.Null } {
         let r = rig()
         let body = ""
-        for i in 0..200 { body.push("line $i\n") }
+        for i in 0..200 { body.push("line $i ${"wide ".repeat(30)}\n") }
         std.sys.write_text("/p/long.txt", body)?
         r.app.refresh_tree()
         r.click_on("long.txt")
@@ -28,7 +28,7 @@ test "phase 1: the wheel scrolls the pane under the pointer" {
         // Over the explorer it leaves the editor alone.
         r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 5, 10, 0)
         assert r.app.tabs[0].top == 3
-        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 60, 10, terminal.MOD_SHIFT)
+        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 60, 10, terminal.MOD_ALT)
         assert r.app.tabs[0].left == 3
     }
 }

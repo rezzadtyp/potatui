@@ -5,7 +5,7 @@ namespace potatui
 pub enum Focus { Editor, Side, Drawer }
 
 @derive(Copy, Eq)
-pub enum Drag { None, Select(u64), Words(u64, u64), Thumb(u64), SideEdge, DrawerEdge, SplitEdge, Tab(u64), ShellThumb, ShellSelect(u64, u64), ShellWords(u64, u64, u64), Row, Drop }
+pub enum Drag { None, Select(u64), Words(u64, u64), Thumb(u64), ThumbAcross(u64, u64), SideEdge, DrawerEdge, SplitEdge, Tab(u64), ShellThumb, ShellSelect(u64, u64), ShellWords(u64, u64, u64), Row, Drop }
 
 pub struct App {
     pub root: str
@@ -22,6 +22,9 @@ pub struct App {
     pub side_open: bool = true
     pub side_w: u64 = 26
     pub side_top: u64 = 0
+    /// How far the sidebar's rows are scrolled sideways, and the widest row in sight.
+    pub side_left: u64 = 0
+    pub side_wide: u64 = 0
     pub tree: Vec<TreeRow> = []
     /// The chosen row; past the end when none is.
     pub tree_at: u64 = 0

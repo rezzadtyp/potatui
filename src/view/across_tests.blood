@@ -1,0 +1,139 @@
+namespace potatui
+
+/// Opens a file with a line of 160 columns among short ones.
+fn Rig.wide(mut r: Rig) needs { std.sys.Fs, Clipboard } {
+    std.sys.write_text("/p/wide.txt", "start ${"0123456789".repeat(15)} end\n${"short\n".repeat(60)}") ?? ()
+    r.app.refresh_tree()
+    r.click_on("wide.txt")
+    r.paint()
+}
+
+test "sideways: the bar shows only when a line does not fit, and drags to the end of the widest" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.main()
+        assert !r.screen().contains("━")
+        r.wide()
+        let p = r.app.layout().panes[0]
+        let (x, y) = r.find("━")
+        assert y == p.y + p.h - 1
+        assert !r.screen().contains(" end")
+        r.drag((x + 2, y), (p.x + p.w - 1, y))
+        assert r.screen().contains(" end")
+        assert !r.screen().contains("start")
+        let (x2, _) = r.find("━")
+        assert x2 > x
+        r.drag((x2 + 2, y), (0, y))
+        assert r.app.tabs[1].left == 0
+        assert r.screen().contains("start")
+    }
+}
+
+test "sideways: taking the thumb does not move the code, and a click beside it does" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.wide()
+        r.mouse(terminal.MOUSE_SCROLL_RIGHT, 0, 60, 10, 0)
+        r.mouse(terminal.MOUSE_SCROLL_RIGHT, 0, 60, 10, 0)
+        assert r.app.tabs[0].left == 6
+        let (x, y) = r.find("━")
+        r.click(x + 4, y)
+        assert r.app.tabs[0].left == 6
+        let p = r.app.layout().panes[0]
+        r.click(p.x + p.w - 2, y)
+        assert r.app.tabs[0].left > 40
+    }
+}
+
+test "sideways: the wheel stops at the end of the widest line, and works over the bar" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.wide()
+        let (x, y) = r.find("━")
+        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, x, y, 0)
+        assert r.app.tabs[0].left == 3 && r.app.tabs[0].top == 0
+        for _ in 0..90 { r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 60, 10, terminal.MOD_ALT) }
+        assert r.screen().contains(" end")
+        let far = r.app.tabs[0].left
+        r.mouse(terminal.MOUSE_SCROLL_RIGHT, 0, 60, 10, 0)
+        assert r.app.tabs[0].left == far
+        // Short lines do not take the bar away, or there would be no way back.
+        r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 60, 10, 0)
+        assert r.app.tabs[0].left == far && r.screen().contains("━")
+        // A file that fits stays where it is.
+        r.main()
+        r.mouse(terminal.MOUSE_SCROLL_RIGHT, 0, 60, 10, 0)
+        assert r.app.tabs[1].left == 0
+    }
+}
+
+test "sideways: the bar never covers the cursor, and goes when the wide line does" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.write_text("/p/a.txt", "x\n".repeat(60)) ?? ()
+        r.app.refresh_tree()
+        r.click_on("a.txt")
+        r.paint()
+        let p = r.app.layout().panes[0]
+        // The last row, where the bar will come.
+        r.click(p.x + 20, p.y + p.h - 1)
+        let line = r.app.tabs[0].line()
+        assert line == p.h - 1
+        r.typing("y".repeat(80))
+        assert r.screen().contains("━")
+        assert r.app.tabs[0].top == 1
+        r.ctrl('z')
+        assert r.text() == "x\n".repeat(60)
+        assert !r.screen().contains("━")
+    }
+}
+
+test "sideways: editing elsewhere keeps the width of a wide line that is out of sight" {
+    let b = Buffer.new("a", "${"w".repeat(100)}\n${"s\n".repeat(20)}")
+    b.measure(5)
+    assert b.wide == 100
+    b.top = 10
+    b.replace(b.rope.len(), b.rope.len(), "more", 0, false)
+    b.measure(5)
+    assert b.wide == 100
+    // Lines added above move it, and it is still the one that counts.
+    b.replace(0, 0, "a\nb\n", 0, false)
+    b.replace(4, 104, "", 0, false)
+    b.measure(5)
+    assert b.wide < 10
+}
+
+test "sideways: selecting past the right side brings more of the line" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        r.wide()
+        let p = r.app.layout().panes[0]
+        let (x, y) = r.find("start")
+        r.mouse(terminal.MOUSE_PRESS, 0, x, y, 0)
+        for _ in 0..90 { r.mouse(terminal.MOUSE_DRAG, 0, p.x + p.w - 1, y, 0) }
+        assert r.app.tabs[0].selected_text().ends_with(" end")
+        for _ in 0..90 { r.mouse(terminal.MOUSE_DRAG, 0, p.x, y, 0) }
+        assert r.app.tabs[0].left == 0
+        assert r.app.tabs[0].selected_text() == ""
+    }
+}
+
+test "sideways: long names in the sidebar scroll into sight and no further" {
+    provide { std.sys.MemFs, Clipboard.Null } {
+        let r = rig()
+        std.sys.write_text("/p/a_very_long_file_name_with_日本_that_ends.txt", "") ?? ()
+        r.app.refresh_tree()
+        assert !r.screen().contains("ends.txt")
+        for _ in 0..30 { r.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 5, 10, terminal.MOD_ALT) }
+        assert r.app.side_top == 0
+        let (x, y) = r.find("ends.txt")
+        assert x + 8 == r.app.layout().side.w
+        // Every offset draws, also one in the middle of a wide letter.
+        for _ in 0..30 { r.app.side_left = less(r.app.side_left, 1); r.paint() }
+        assert r.app.side_left == 0
+        assert r.find("a_very").1 == y
+        r.app.side_w = 60
+        r.mouse(terminal.MOUSE_SCROLL_RIGHT, 0, 5, 10, 0)
+        assert r.app.side_left == 0
+    }
+}

@@ -141,7 +141,7 @@ priv fn App.side_key(mut a: App, chord: str, typed: str) needs { std.sys.Fs } {
 
 priv fn App.editor_key(mut a: App, chord: str, typed: str, now: u64) {
     let .Some(t) = a.current() else { return }
-    let page = std.num.max(a.layout().panes[a.pane].h, 2) - 1
+    let page = std.num.max(a.code_area(a.pane).h, 2) - 1
     if typed.len() > 0 {
         a.type_char(t, typed, now)
         a.reveal_cursor()
