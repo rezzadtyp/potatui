@@ -2,7 +2,7 @@
 /// `ffi` is empty: the terminal and PTY bindings live in their packages, but `std.os.Libc` is an FFI layer.
 Package {
     name: "potatui"
-    version: "0.1.0"
+    version: "0.2.0"
     src: "src"
     entry: "potatui.main"
     caps: [.Fs, .Process, .Env, .Stdio, .Tty, .Clock, .Random, .Scheduler]

@@ -14,7 +14,7 @@ A mouse-first code editor for the terminal. Click, drag, scroll and right-click 
 [Install](#install) · [First steps](#first-steps) · [Shortcuts](#shortcuts) · [Settings](#settings) · [Themes](#themes-and-extensions) · [Build from source](#build-from-source) · [Troubleshooting](#troubleshooting)
 
 > [!NOTE]
-> potatui is young (version 0.1.0). Keep your work in Git, and expect rough edges.
+> potatui is young (version 0.2.0). Keep your work in Git, and expect rough edges.
 
 ## Install
 
