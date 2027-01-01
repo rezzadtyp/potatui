@@ -21,7 +21,7 @@ A mouse-first code editor for the terminal. Click, drag, scroll and right-click 
 You need 64-bit Linux on an Intel or AMD processor, and `curl`, `tar` and `sha256sum`, which most systems already have.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/rezzadtyp/potatui/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/rusharz/potatui/main/install.sh | bash
 ```
 
 This downloads the latest release, checks it, and puts `potatui` in `~/.local/bin`. It doesn't need `sudo`. If that folder isn't in your `PATH`, the installer shows the line to add.
@@ -29,15 +29,15 @@ This downloads the latest release, checks it, and puts `potatui` in `~/.local/bi
 | To | Run |
 |---|---|
 | **Update** | The same command again |
-| **Uninstall** | `curl -fsSL https://raw.githubusercontent.com/rezzadtyp/potatui/main/install.sh \| bash -s -- --uninstall` |
-| **Install somewhere else** | `curl -fsSL https://raw.githubusercontent.com/rezzadtyp/potatui/main/install.sh \| POTATUI_BIN=~/bin bash` |
+| **Uninstall** | `curl -fsSL https://raw.githubusercontent.com/rusharz/potatui/main/install.sh \| bash -s -- --uninstall` |
+| **Install somewhere else** | `curl -fsSL https://raw.githubusercontent.com/rusharz/potatui/main/install.sh \| POTATUI_BIN=~/bin bash` |
 
 Uninstalling keeps your settings and extensions. To remove those too, delete `~/.config/potatui`.
 
 <details>
 <summary>Install by hand</summary>
 
-1. Download `potatui-linux-x86_64.tar.gz` and `potatui-linux-x86_64.tar.gz.sha256` from the [latest release](https://github.com/rezzadtyp/potatui/releases/latest).
+1. Download `potatui-linux-x86_64.tar.gz` and `potatui-linux-x86_64.tar.gz.sha256` from the [latest release](https://github.com/rusharz/potatui/releases/latest).
 2. In the folder you saved them to, run:
 
    ```sh
@@ -302,7 +302,7 @@ Add the `export` line to `~/.bashrc` or `~/.zshrc` to keep it.
 ### 2. Build and run
 
 ```sh
-git clone https://github.com/rezzadtyp/potatui.git
+git clone https://github.com/rusharz/potatui.git
 cd potatui
 blood build -o ./potatui
 ./potatui
@@ -363,7 +363,7 @@ Then create a GitHub release and upload both files from `dist/`. `install.sh` al
 - **No completions or errors:** check that the [language server](#language-servers) is installed. The status bar shows its state after `LSP:`.
 - **Images look blocky:** your terminal can't show real pictures inside potatui. Use kitty or Ghostty, outside tmux.
 
-Found a bug? [Open an issue](https://github.com/rezzadtyp/potatui/issues) with your terminal's name and what you did.
+Found a bug? [Open an issue](https://github.com/rusharz/potatui/issues) with your terminal's name and what you did.
 
 ## License
 

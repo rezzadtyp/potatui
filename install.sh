@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs potatui, or updates it, for the current user. No root needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/rezzadtyp/potatui/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/rezzadtyp/potatui/main/install.sh | bash -s -- --uninstall
+#   curl -fsSL https://raw.githubusercontent.com/rusharz/potatui/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/rusharz/potatui/main/install.sh | bash -s -- --uninstall
 #
 # Settings, as environment variables of bash:
 #   POTATUI_REPO   GitHub repository to download from
@@ -10,7 +10,7 @@
 #   POTATUI_URL    folder with the release files, in place of GitHub
 set -euo pipefail
 
-REPO="${POTATUI_REPO:-rezzadtyp/potatui}"
+REPO="${POTATUI_REPO:-rusharz/potatui}"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'potatui install: %s\n' "$*" >&2; exit 1; }
